@@ -104,8 +104,9 @@ if (technology == 'CosMx') {
 spe <- fastSizeFactors(spe)
 
 # ============================================================================
-# SpaNorm-specific FOV merging: merge small FOVs (<300 cells) into the
-# preceding FOV to avoid singularities in spline fitting.
+# SpaNorm-specific FOV merging: a new group opens only once the current one
+# holds at least 300 cells, so small FOVs join the preceding group and a small
+# first FOV joins the ones after it.
 # This merging is NOT applied to the pipeline-wide FOV assignments
 # (handled by assign_fov.py with no merging), only to SpaNorm's internal
 # per-FOV processing.
@@ -118,19 +119,19 @@ if (separate_fovs == "1") {
     fov_counts <- fov_counts[order(fov_counts$fov_id), ]
 
     fov_remap <- list()
-    new_fov <- 0
-    prev_valid <- 0
+    current_group <- -1
+    group_cells <- 0
 
     for (i in seq_len(nrow(fov_counts))) {
         fov_id <- fov_counts$fov_id[i]
         count <- fov_counts$cell_count[i]
-        if (i == 1 || count >= min_cells_spanorm) {
-            fov_remap[[as.character(fov_id)]] <- new_fov
-            prev_valid <- new_fov
-            new_fov <- new_fov + 1
-        } else {
-            fov_remap[[as.character(fov_id)]] <- prev_valid
+        if (current_group < 0 ||
+            (count >= min_cells_spanorm && group_cells >= min_cells_spanorm)) {
+            current_group <- current_group + 1
+            group_cells <- 0
         }
+        fov_remap[[as.character(fov_id)]] <- current_group
+        group_cells <- group_cells + count
     }
 
     original_n_fovs <- length(unique(spe$fov))
