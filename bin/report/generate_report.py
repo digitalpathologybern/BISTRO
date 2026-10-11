@@ -1161,6 +1161,23 @@ def _bias_shift_pct(n_fov, slope):
     return 100.0 * (math.exp(n_fov * abs(float(slope))) - 1.0)
 
 
+def _read_ari_matrix(path):
+    """The pairwise ARI matrix of the annotation agreement step, with the
+    layer names canonicalized."""
+    ari = pd.read_csv(path, index_col=0)
+    ari.index = [canonical_layer(i) for i in ari.index]
+    ari.columns = [canonical_layer(c) for c in ari.columns]
+    return ari
+
+
+def _mean_ari_against_others(ari, layer):
+    """Mean ARI of one layer against every other layer of the matrix (the
+    diagonal left out); NaN when no partner has a value."""
+    others = [c for c in ari.columns if c != layer]
+    vals = pd.to_numeric(ari.loc[layer, others], errors='coerce').dropna()
+    return float(vals.mean()) if len(vals) else np.nan
+
+
 def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
                         z_flag=1.5):
     """
@@ -1220,8 +1237,8 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     if summary_path is None:
         inputs['batch_effect'] = {
             'found': False, 'path': None,
-            'reason': ('no *_batch_effect_summary.csv under '
-                       f'{os.path.abspath(results_dir)}')}
+            'reason': ('no *_batch_effect_summary.csv under the evaluation '
+                       'folder')}
     else:
         summ = pd.read_csv(summary_path)
         summ['layer'] = summ['layer'].map(canonical_layer)
@@ -1271,8 +1288,8 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     if trans_path is None:
         inputs['transformation'] = {
             'found': False, 'path': None,
-            'reason': ('no *_transformation_summary.csv under '
-                       f'{os.path.abspath(results_dir)}')}
+            'reason': ('no *_transformation_summary.csv under the '
+                       'evaluation folder')}
     else:
         trans = pd.read_csv(trans_path)
         inputs['transformation'] = {'found': True, 'path': trans_path,
@@ -1293,9 +1310,9 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     if not hvg_files:
         inputs['hvg_benchmark'] = {
             'found': False, 'path': None,
-            'reason': ('no hvg_benchmark/checkpoints/*.csv under '
-                       f'{os.path.abspath(results_dir)} (the HVG benchmark was '
-                       'skipped or did not finish)')}
+            'reason': ('no hvg_benchmark/checkpoints/*.csv under the '
+                       'evaluation folder (the HVG benchmark was skipped or '
+                       'did not finish)')}
     else:
         frames = []
         for f in hvg_files:
@@ -1344,8 +1361,7 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
         inputs['pathway'] = {
             'found': False, 'path': None,
             'reason': ('no pathway_analysis_top_<fraction>_HVG_Hallmarks.csv '
-                       f'under {os.path.abspath(pdir)} (the pathway step was '
-                       'skipped)')}
+                       'in the pathway folder (the pathway step was skipped)')}
     else:
         inputs['pathway'] = {'found': True, 'path': pdir, 'reason': None}
         for f in pw_files:
@@ -1383,20 +1399,16 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     if ari_path is None:
         inputs['annotation_agreement'] = {
             'found': False, 'path': None,
-            'reason': ('no *_pairwise_ari_*.csv under '
-                       f'{os.path.abspath(results_dir)} (the annotation step '
-                       'was skipped)')}
+            'reason': ('no *_pairwise_ari_*.csv under the evaluation '
+                       'folder (the annotation step was skipped)')}
     else:
-        ari = pd.read_csv(ari_path, index_col=0)
-        ari.index = [canonical_layer(i) for i in ari.index]
-        ari.columns = [canonical_layer(c) for c in ari.columns]
+        ari = _read_ari_matrix(ari_path)
         inputs['annotation_agreement'] = {'found': True, 'path': ari_path,
                                           'reason': None}
         for layer in ari.index:
-            others = [c for c in ari.columns if c != layer]
-            vals = pd.to_numeric(ari.loc[layer, others], errors='coerce').dropna()
-            if len(vals):
-                add('mean_ari_vs_others', float(vals.mean()), layer=layer)
+            value = _mean_ari_against_others(ari, layer)
+            if np.isfinite(value):
+                add('mean_ari_vs_others', value, layer=layer)
 
     metrics = pd.DataFrame(rows, columns=['layer', 'transformation',
                                           'hvg_fraction', 'metric', 'value',
@@ -1908,6 +1920,10 @@ def _block_goals(metrics, inputs, ref, version, bands):
     block = BLOCK_NAMES[3]
     goals = bands['normalization_by_goal']
     rows, panels, texts, missing = [], [], [], []
+    # not every benchmark slide has every metric (the HVG benchmark leaves
+    # marker AUROC empty on some slides), so each goal states how many slides
+    # its benchmark values come from
+    n_ref_total = int(ref['dataset'].nunique()) if ref is not None else 0
     for key, g in goals.items():
         metric = g['metric']
         higher = bool(g.get('higher_is_better', True))
@@ -1930,6 +1946,10 @@ def _block_goals(metrics, inputs, ref, version, bands):
             ref_per_method[layer] = rv
         ref_med = pd.Series({l: (float(np.median(v)) if len(v) else np.nan)
                              for l, v in ref_per_method.items()})
+        n_ref_goal = len(_ref_series(ref, metric,
+                                     hvg_fraction=fracs if fracs else None))
+        coverage = (f'{g["metric_label"]} on {n_ref_goal} of {n_ref_total} '
+                    f'benchmark slides')
         order = per_method.sort_values(ascending=not higher, kind='mergesort')
         # tied methods (the three library-size layers select the same genes)
         # share a rank
@@ -1939,7 +1959,9 @@ def _block_goals(metrics, inputs, ref, version, bands):
         for layer, v in order.items():
             band = f'rank {ranks[layer]} of {len(order)}'
             if layer in ref_ranks:
-                band += f' (benchmark rank {ref_ranks[layer]} of {len(ref_ranks)})'
+                band += (f' (benchmark rank {ref_ranks[layer]} of '
+                         f'{len(ref_ranks)}; benchmark values from '
+                         f'{len(ref_per_method[layer])} of {n_ref_total} slides)')
             rows.append(_row(block, f'{metric}[{layer}]', float(v),
                              ref_per_method[layer], band,
                              f'{g["label"]}: {g["text"]}', version))
@@ -1952,7 +1974,9 @@ def _block_goals(metrics, inputs, ref, version, bands):
             f'<b>{top}</b> {"rank" if "," in top else "ranks"} first '
             f'({_fmt(float(order.iloc[0]))}), '
             + (f'the benchmark {"ranks" if "," not in ref_top else "puts"} <b>{ref_top}</b> first '
-               f'(median {_fmt(float(ref_order.iloc[0]))}); ' if ref_top else '')
+               f'(median {_fmt(float(ref_order.iloc[0]))}; {coverage}); ' if ref_top
+               else (f'no benchmark slide has {g["metric_label"]} at these '
+                     f'fractions; ' if ref is not None else ''))
             + f'Supplementary Table 2 recommends <b>{g["recommended_label"]}</b>. '
             f'{g["text"]}</li>')
         panels.append((g['label'], g['metric_label'], higher, order, ref_med, ranks))
@@ -2124,7 +2148,18 @@ def _block_caveat(metrics, inputs, ref, version, bands):
                          fixed, version))
     focus = bands['caveat'].get('highlight_layer', 'spanorm.pearson')
     focus_v = float(per.get(focus, np.nan))
-    others = per.drop(index=focus, errors='ignore')
+    # the other methods among themselves: the matrix without the focus layer's
+    # row and column, so that no pair with the focus layer enters the value it
+    # is contrasted with
+    among = np.nan
+    if info.get('path'):
+        ari = _read_ari_matrix(info['path'])
+        sub = ari.drop(index=focus, errors='ignore').drop(columns=focus,
+                                                          errors='ignore')
+        vals = [_mean_ari_against_others(sub, l) for l in sub.index]
+        vals = [v for v in vals if np.isfinite(v)]
+        if vals:
+            among = float(np.mean(vals))
 
     # ---- figure: mean ARI against the other methods, per method
     fig, ax = plt.subplots(figsize=(7, max(3.2, 0.38 * len(layers))))
@@ -2154,9 +2189,8 @@ def _block_caveat(metrics, inputs, ref, version, bands):
 
     html = (
         f'<p>On this dataset <b>{focus}</b> agrees with the other methods at a '
-        f'mean ARI of <b>{_fmt(focus_v)}</b>, against '
-        f'{_fmt(float(others.mean())) if len(others) else "n/a"} for the other '
-        f'methods among themselves (the matrix is in section 4 below). '
+        f'mean ARI of <b>{_fmt(focus_v)}</b>, against {_fmt(among)} for the '
+        f'other methods among themselves (the matrix is in section 4 below). '
         f'{bands.get("cross_method_caveat", {}).get("text", "")}</p>\n'
         f'<p><b>{fixed}</b></p>\n')
     return rows, fig, html, 'computed'
@@ -2254,7 +2288,15 @@ def render_decision_summary(summary, csv_path, bands):
         'value lies below this dataset. The quantities measure internal '
         'consistency and cross-pipeline agreement, not biological correctness. '
         f'Benchmark reference: <code>{summary["reference_version"]}</code>. '
-        f'Table: <code>{os.path.basename(csv_path)}</code> beside this report.</p>\n')
+        f'Table: <code>{os.path.basename(csv_path)}</code> beside this report. '
+        'Abbreviations: FOV (field of view), HVG (highly variable genes), LRT '
+        '(likelihood-ratio test), BIC (Bayesian information criterion), REML '
+        '(restricted maximum likelihood), ARI (adjusted Rand index), AUROC (area '
+        'under the receiver operating characteristic curve), CV (coefficient of '
+        'variation), PC1 (first principal component), iST (imaging-based '
+        'spatial transcriptomics), CPM, CP10K and CP100 (counts per million, '
+        'per ten thousand and per hundred: each cell\'s counts scaled to that '
+        'total).</p>\n')
     if summary['notes']:
         html += ('<p style="font-size:12px;color:#b26a00">'
                  + ' '.join(n + '.' for n in summary['notes']) + '</p>\n')

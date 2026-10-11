@@ -753,15 +753,16 @@ sub-directory names declared in the config:
 The report opens with a decision summary, the output of the decision layer:
 the recommendation bands of Supplementary Table 2 of the manuscript applied to
 the diagnostics of this dataset, each positioned against the same quantity on
-the benchmark slides. It has six blocks: FOV drift (band and recommended
-action), residual FOV effect by normalization, variance stabilization,
-normalization by analytical goal, HVG threshold, and a caveat on annotation
-agreement. A block whose inputs the run did not write (for example the HVG
-benchmark under `skip_hvg_bench = true`) is reported as not computed, with the
-reason. The same rows are written to `decision_summary.csv` beside the report,
-with the columns `block`, `quantity`, `dataset_value`, `benchmark_median`,
-`benchmark_min`, `benchmark_max`, `percentile_rank`, `band`, `recommendation`
-and `reference_version`.
+the benchmark slides. It has six blocks: field of view (FOV) drift, with its
+band and recommended action; residual FOV effect by normalization; variance
+stabilization; normalization by analytical goal; highly variable gene (HVG)
+threshold; and a caveat on annotation agreement. A block whose inputs the run
+did not write (for example the HVG benchmark under `skip_hvg_bench = true`) is
+reported as not computed, with the reason. The same rows are written to
+`decision_summary.csv` beside the report, with the columns `block`,
+`quantity`, `dataset_value`, `benchmark_median`, `benchmark_min`,
+`benchmark_max`, `percentile_rank`, `band`, `recommendation` and
+`reference_version`.
 
 The benchmark values come from `reference/benchmark_reference_<date>.csv`,
 built by the BISTRO-benchmark repository from the benchmark runs and shipped

@@ -794,7 +794,9 @@ process annotation_agreement {
 //     Collects all CSVs and produces a self-contained HTML report that opens
 //     with the decision summary, also written to decision_summary.csv beside
 //     the report. The pathway tables live beside the evaluation tree, so
-//     their folder is passed explicitly.
+//     their folder is passed explicitly; their files are also an input of
+//     the process, so that the report never starts before the pathway step
+//     has finished (without the HVG benchmark, nothing else would hold it).
 process generate_report {
     label 'python_process'
 
@@ -806,6 +808,7 @@ process generate_report {
     path _transDone
     path _hvgBenchDone
     path _ariDone
+    path _pathwayDone
 
     output:
     path "$outputHtml"
@@ -952,8 +955,13 @@ workflow {
     // ========================================================================
     // STEP 6: Pathway analysis
     // ========================================================================
+    // Default: empty channel when the pathway step is skipped, so generate_report
+    // still has something to consume for its `_pathwayDone` input.
+    pathwayDone = Channel.empty().collect()
+
     if (!skip_pathway) {
-        (_, _) = pathway_analysis_hvg(selectedHVGCSV.flatMap(), outputPlots, outputPathway)
+        (_, pathwayCSVs) = pathway_analysis_hvg(selectedHVGCSV.flatMap(), outputPlots, outputPathway)
+        pathwayDone = pathwayCSVs.collect()
     }
 
     // ========================================================================
@@ -1073,7 +1081,8 @@ workflow {
             batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).collect(),
             transSummary.mix(transPC1).collect(),
             hvgBenchCollected.ifEmpty([]),
-            ariResults
+            ariResults,
+            pathwayDone.ifEmpty([])
         )
     }
 }
