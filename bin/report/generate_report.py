@@ -1154,8 +1154,9 @@ def resolve_pathway_dir(results_dir, pathway_dir=None):
 
 
 def _bias_shift_pct(n_fov, slope):
-    """End-to-end bias shift, 100 x (exp(N_FOV x |slope|) - 1), as in
-    Supplementary Table 2 and Figure 2K."""
+    """End-to-end bias shift, 100 x (exp(N_FOV x |slope|) - 1), the formula of
+    Supplementary Table 2, applied to the slope it is given (the decision
+    summary passes drift_slope, the slope of the per-FOV relative bias)."""
     if n_fov is None or slope is None or not np.isfinite(slope):
         return np.nan
     return 100.0 * (math.exp(n_fov * abs(float(slope))) - 1.0)

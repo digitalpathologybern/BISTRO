@@ -1,7 +1,7 @@
 {
   "source": "Supplementary Table 2 (Recommendations) of the BISTRO manuscript. These are the only constants the decision summary of the report uses; the benchmark values come from reference/benchmark_reference_<date>.csv.",
   "fov_drift": {
-    "bias_shift_formula": "100 * (exp(n_fov * abs(drift_slope)) - 1), with the drift slope of the raw-counts layer per FOV in acquisition order (Figure 2K of the manuscript)",
+    "bias_shift_formula": "100 * (exp(n_fov * abs(drift_slope)) - 1), with drift_slope the slope of the per-FOV relative bias of the raw-counts layer against acquisition order, as batch_effect.py writes it",
     "pvalue_column": "drift_pearson_p",
     "pvalue_note": "The significance that enters the band is the drift test (Pearson correlation of the per-FOV relative bias with the FOV index), the test the manuscript counts as 'significant drift'. The LRT p and delta BIC of the FOV random intercept are reported alongside, as the table asks.",
     "alpha": 0.05,
