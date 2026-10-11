@@ -1,9 +1,9 @@
 {
-  "table": "benchmark_reference_2026-10-12.csv",
+  "table": "benchmark_reference_2026-10-11.csv",
   "status": "provisional",
   "built": "2026-10-11",
   "builder": "BISTRO-benchmark/reference/build_reference.py",
-  "bistro_commit_at_build": "fbef189",
+  "bistro_commit_at_build": "e2488be",
   "pipeline_commits": {
     "2026-09-17": "b4d3f86",
     "2026-10-06": "37eb65d"
@@ -198,6 +198,23 @@
     "spatial_coherence",
     "tau2_none"
   ],
+  "slides_per_metric": {
+    "bias_shift_pct": 20,
+    "binned_cv": 20,
+    "delta_ari_hvg_random": 20,
+    "delta_bic": 20,
+    "drift_p": 20,
+    "drift_r": 20,
+    "drift_slope": 20,
+    "lrt_p": 20,
+    "marker_auroc": 15,
+    "mean_ari_vs_others": 20,
+    "n_fov": 20,
+    "pathway_neutrality": 20,
+    "response_degenerate": 20,
+    "spatial_coherence": 20,
+    "tau2_none": 20
+  },
   "n_rows": 5418,
   "columns": [
     "dataset",
