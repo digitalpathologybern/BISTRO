@@ -75,7 +75,7 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 │   ├── annotation/            # InSituType (R)
 │   ├── evaluation/            # Batch effect, transformation, HVG bench, ARI
 │   ├── plotters/              # UpSet, pathway, GSVA, colormaps
-│   ├── report/                # HTML report generator
+│   ├── report/                # HTML report generator, decision summary, decision_bands.json
 │   ├── find_hvg.py
 │   ├── save_expression_matrix.py
 │   ├── reduce_dimensions.R
@@ -89,6 +89,8 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 │   ├── environment.yml               # Readable list of direct dependencies
 │   ├── install_R_packages.R          # R dependency installer and checker
 │   └── R_packages.csv                # All 371 R packages, provenance only
+├── reference/
+│   └── benchmark_reference_<date>.csv   # benchmark values for the report's decision summary (+ .json sidecar)
 ├── examples/
 │   ├── run_bistro_local.sh    # Sample bash launcher (see below)
 │   └── demo-dataset/          # Self-contained simulated demo (see below)
@@ -388,6 +390,7 @@ Results land in `examples/demo-dataset/demo_output/`:
 | Path | Contents |
 |---|---|
 | `BISTRO_report.html` | self-contained HTML report, ~1.1 MB |
+| `decision_summary.csv` | the decision summary of the report as a table |
 | `norm/` | the 11 normalized count matrices |
 | `hvg/` | per-method HVG tables and selections |
 | `annotation/` | InSituType calls per normalization |
@@ -741,8 +744,33 @@ sub-directory names declared in the config:
     ├── transformation/                  # mean–variance, PC1 correlation, transform summary
     ├── hvg_benchmark/                   # per-layer × per-fraction clustering / coherence / AUROC
     └── annotation_agreement/            # pairwise ARI between normalizations
+├── decision_summary.csv                 # decision layer: the decision summary as a table
 └── BISTRO_report.html                   # decision layer: all diagnostics for this dataset in one self-contained report
 ```
+
+### Decision summary
+
+The report opens with a decision summary, the output of the decision layer:
+the recommendation bands of Supplementary Table 2 of the manuscript applied to
+the diagnostics of this dataset, each positioned against the same quantity on
+the benchmark slides. It has six blocks: FOV drift (band and recommended
+action), residual FOV effect by normalization, variance stabilization,
+normalization by analytical goal, HVG threshold, and a caveat on annotation
+agreement. A block whose inputs the run did not write (for example the HVG
+benchmark under `skip_hvg_bench = true`) is reported as not computed, with the
+reason. The same rows are written to `decision_summary.csv` beside the report,
+with the columns `block`, `quantity`, `dataset_value`, `benchmark_median`,
+`benchmark_min`, `benchmark_max`, `percentile_rank`, `band`, `recommendation`
+and `reference_version`.
+
+The benchmark values come from `reference/benchmark_reference_<date>.csv`,
+built by the BISTRO-benchmark repository from the benchmark runs and shipped
+here with a sidecar `.json` that records the pipeline commits, the cohort and
+the status of the table; the current table is provisional (20 of the 21
+benchmark slides). Set `params.benchmarkReference` in the config to use another
+table. The Supplementary Table 2 constants are in
+`bin/report/decision_bands.json`. The quantities measure internal consistency
+and cross-pipeline agreement, not biological correctness.
 
 ---
 

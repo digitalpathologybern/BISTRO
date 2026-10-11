@@ -1,0 +1,79 @@
+{
+  "source": "Supplementary Table 2 (Recommendations) of the BISTRO manuscript. These are the only constants the decision summary of the report uses; the benchmark values come from reference/benchmark_reference_<date>.csv.",
+  "fov_drift": {
+    "bias_shift_formula": "100 * (exp(n_fov * abs(drift_slope)) - 1), with the drift slope of the raw-counts layer per FOV in acquisition order (Figure 2K of the manuscript)",
+    "pvalue_column": "drift_pearson_p",
+    "pvalue_note": "The significance that enters the band is the drift test (Pearson correlation of the per-FOV relative bias with the FOV index), the test the manuscript counts as 'significant drift'. The LRT p and delta BIC of the FOV random intercept are reported alongside, as the table asks.",
+    "alpha": 0.05,
+    "negligible_below_pct": 10,
+    "concerning_above_pct": 50,
+    "bands": {
+      "negligible": {
+        "rule": "drift test p above 0.05, or bias shift below 10 percent",
+        "action": "Proceed; no action."
+      },
+      "moderate": {
+        "rule": "drift test p below 0.05 and bias shift between 10 and 50 percent",
+        "action": "Visualize the per-FOV intercepts; run a sensitivity analysis; consider FOV as a covariate."
+      },
+      "concerning": {
+        "rule": "drift test p below 0.05 and bias shift above 50 percent (about 1.5-fold or more)",
+        "action": "Model the FOV effect in downstream tests, or exclude or flag the affected FOVs or the slide."
+      }
+    }
+  },
+  "library_size_layers": ["cpm", "cp10k", "cp100"],
+  "library_size_caveat": "Library-size normalizations (CPM, CP10K, CP100) give every cell the same library size, so the FOV contribution to library-size variance vanishes by construction, together with any biological variation in total counts: this is removal of the quantity, not correction of the FOV effect. The same holds for any layer whose response the batch-effect model found degenerate.",
+  "normalization_by_goal": {
+    "tissue_architecture": {
+      "label": "Tissue architecture, spatial domains, neighborhoods",
+      "metric": "spatial_coherence",
+      "metric_label": "spatial coherence",
+      "higher_is_better": true,
+      "recommended": ["spanorm.logpac", "spanorm.pearson"],
+      "recommended_label": "SpaNorm (logpac or pearson)",
+      "text": "Highest spatial coherence; SpaNorm-pearson also gave high marker AUROC and the best morphology agreement."
+    },
+    "cell_state_discrimination": {
+      "label": "Cell typing, marker and cell-state discovery",
+      "metric": "marker_auroc",
+      "metric_label": "marker AUROC",
+      "higher_is_better": true,
+      "recommended": ["scTransform"],
+      "recommended_label": "scTransform",
+      "text": "Highest marker AUROC (0.84; SpaNorm-pearson close, 0.82); the only method to fully decorrelate PC1 from expression magnitude."
+    },
+    "pathway_neutral_baseline": {
+      "label": "Exploratory, pathway-neutral baseline",
+      "metric": "pathway_neutrality",
+      "metric_label": "share of flagged Hallmark gene sets",
+      "higher_is_better": false,
+      "recommended": ["cp10k", "scran"],
+      "recommended_label": "library size (CP10K) or scran",
+      "text": "HVG sets closest to the cross-method consensus."
+    }
+  },
+  "pathway_neutrality": {
+    "z_flag": 1.5,
+    "gene_set_collection": "Hallmarks",
+    "definition": "For each HVG fraction below 100 percent, the percentage of each Hallmark gene set retained by each method is z-scored across the methods; a method is flagged for a gene set when |z| exceeds z_flag (Methods of the manuscript). The per-method value is the share of gene sets flagged; lower means closer to the cross-method consensus."
+  },
+  "transformation": {
+    "text": "None for model-based methods; otherwise log(x+1) and model the mean-variance residual distribution. The log family does not fully stabilize iST variance; avoid extreme pseudocounts (small ones inflate the variance of lowly expressed genes, large ones tend to the linear scale)."
+  },
+  "hvg_selection": {
+    "advised_fraction_range": [0.5, 0.75],
+    "text": "Moderate (50 to 75 percent) or none. Aggressive filtering (10 to 25 percent) gives little gain over random gene sets (clustering stability, not correctness) and amplifies normalization-dependent bias."
+  },
+  "cross_method_caveat": {
+    "text": "Interpret SpaNorm-pearson with care for cross-method comparison or consensus annotation: its annotations diverge sharply from all other methods (it removes and inverts the shared expression-magnitude bias), though its spatial coherence and marker AUROC are both strong."
+  },
+  "multi_aim": {
+    "text": "Several goals at once: run one task-matched pipeline per goal; if one pipeline is required, SpaNorm-logpac is a balanced default (good coherence and near-best markers)."
+  },
+  "caveat": {
+    "highlight_layer": "spanorm.pearson",
+    "divergent_below_ari": 0.5,
+    "text": "These metrics quantify internal consistency and cross-pipeline agreement, not biological correctness; an orthogonal reference (morphology, an independent annotation or an orthogonal molecular measurement) is advised before a pipeline is chosen on these grounds alone."
+  }
+}

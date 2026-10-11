@@ -791,7 +791,10 @@ process annotation_agreement {
 
 // 14. Generate HTML Report
 //     Runs LAST, after all evaluation steps are complete.
-//     Collects all CSVs and produces a self-contained HTML report.
+//     Collects all CSVs and produces a self-contained HTML report that opens
+//     with the decision summary, also written to decision_summary.csv beside
+//     the report. The pathway tables live beside the evaluation tree, so
+//     their folder is passed explicitly.
 process generate_report {
     label 'python_process'
 
@@ -806,16 +809,20 @@ process generate_report {
 
     output:
     path "$outputHtml"
+    path "decision_summary.csv", optional: true
 
     publishDir "${params.output_folder_path}", mode: 'copy'
 
     script:
+    def refArg = params.benchmarkReference ? "--reference '${params.benchmarkReference}'" : ''
     """
     export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
     python ${projectDir}/bin/report/generate_report.py \\
         --results_dir "$resultsDir" \\
         --dataset_name "$datasetName" \\
-        --output_html $outputHtml
+        --output_html $outputHtml \\
+        --pathway_dir "${params.output_folder_path}/${params.outputPathway}" \\
+        $refArg
     """
 }
 
@@ -833,6 +840,11 @@ params.fovTileUm = params.containsKey('fovTileUm') ? params.fovTileUm : ''
 // here so configs that omit it do not trigger Nextflow's "access to undefined
 // parameter" warning; see the validation at the top of the workflow body.
 params.referenceAnnotation = params.containsKey('referenceAnnotation') ? params.referenceAnnotation : ''
+
+// Optional: the benchmark reference table the report's decision summary
+// positions this dataset against. Empty means the newest
+// reference/benchmark_reference_<date>.csv shipped with the pipeline.
+params.benchmarkReference = params.containsKey('benchmarkReference') ? params.benchmarkReference : ''
 
 workflow {
 
