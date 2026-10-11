@@ -1283,7 +1283,7 @@ def generate_html_report(results_dir, dataset_name, output_html):
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>BISTRO Report: {dataset_name}</title>
+    <title>BISTRO diagnostic report: {dataset_name}</title>
     <style>
         body {{
             font-family: Arial, Helvetica, sans-serif;
@@ -1338,12 +1338,16 @@ def generate_html_report(results_dir, dataset_name, output_html):
     </style>
 </head>
 <body>
-    <h1>BISTRO Report: {dataset_name}</h1>
+    <h1>BISTRO diagnostic report: {dataset_name}</h1>
     <p class="meta">Generated: {timestamp}</p>
     <p class="meta">
-        BISTRO (Bias Identification in Spatial Transcriptomics) evaluates
-        FOV batch effects, variance stabilization, HVG selection, and
-        cell type annotation consistency across normalization methods.
+        BISTRO (Bias Identification in Spatial Transcriptomics) is an
+        integrative preprocessing and diagnostic tool for iST data. This
+        report is the output of its decision layer: for every preprocessing
+        strategy run on this dataset it collects the diagnostics on FOV
+        batch effects, variance stabilization, HVG selection, and cell type
+        annotation consistency, to support choosing a pipeline for the
+        dataset and the intended analysis.
     </p>
     <hr>
     {''.join(sections)}

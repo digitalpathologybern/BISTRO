@@ -2,11 +2,18 @@
 
 **B**ias **I**dentification in Image-based **S**patial **TR**anscript**O**mics
 
-BISTRO is a Nextflow (DSL2) pipeline that benchmarks 11 normalization methods on
-imaging-based spatial transcriptomics (iST) data: CosMx, Xenium, and MERSCOPE.
-It runs every method in parallel, then evaluates each on FOV batch effects,
-mean–variance behaviour, HVG selection stability, and cell-type-annotation
-agreement, and finally bundles all metrics into a self-contained HTML report.
+BISTRO is an integrative preprocessing and diagnostic tool for imaging-based
+spatial transcriptomics (iST) data: CosMx, Xenium, and MERSCOPE. It is a
+Nextflow (DSL2) pipeline organized in three layers. The preprocessing layer
+runs 11 normalization methods and HVG selection in parallel on the same
+dataset; the diagnostic layer evaluates each resulting representation on FOV
+batch effects, mean-variance behaviour, HVG selection stability, and
+cell-type-annotation agreement; and the decision layer bundles all diagnostics
+into a self-contained HTML report that supports choosing a pipeline for the
+dataset and the intended analysis. BISTRO has two modes of use: applied to a
+single new dataset, which is its intended use, and applied across many
+datasets, which is how the manuscript characterized its diagnostics on 21
+public slides.
 
 This repository accompanies the BISTRO manuscript and contains the full,
 reproducible pipeline used to generate the results.
@@ -33,21 +40,20 @@ reproducible pipeline used to generate the results.
 ## Pipeline overview
 
 ```
-filtered.zarr ──► readZarr ──► assignFOV ──┬──► 11 normalizations (parallel)
-                                            │
-                                            ├──► HVG selection ──► UpSet plot
-                                            │                  └─► pathway analysis
-                                            │
-                                            ├──► InSituType cell-type annotation
-                                            │
-                                            └──► Evaluation:
-                                                  • FOV batch-effect (OLS / MELM)
-                                                  • Transformation / variance stabilization
-                                                  • HVG benchmark (per layer × fraction)
-                                                  • Annotation agreement (ARI)
-                                                          │
-                                                          ▼
-                                                  BISTRO_report.html
+PREPROCESSING LAYER
+  filtered.zarr ──► readZarr ──► assignFOV ──┬──► 11 normalizations (parallel)
+                                              └──► HVG selection ──► UpSet plot
+
+DIAGNOSTIC LAYER (one evaluation per normalization layer)
+  • FOV batch-effect (OLS / MELM)
+  • Transformation / variance stabilization
+  • HVG benchmark (per layer × fraction)
+  • Pathway representation of the selected HVGs
+  • InSituType cell-type annotation ──► annotation agreement (ARI)
+
+DECISION LAYER
+  BISTRO_report.html: all diagnostics for this dataset in one report,
+  to be read with the manuscript's recommendations (Supplementary Table 2)
 ```
 
 Normalizations evaluated: `none`, `cpm`, `cp10k`, `cp100`, `tmm`, `scran`,
@@ -735,7 +741,7 @@ sub-directory names declared in the config:
     ├── transformation/                  # mean–variance, PC1 correlation, transform summary
     ├── hvg_benchmark/                   # per-layer × per-fraction clustering / coherence / AUROC
     └── annotation_agreement/            # pairwise ARI between normalizations
-└── BISTRO_report.html                   # self-contained final report
+└── BISTRO_report.html                   # decision layer: all diagnostics for this dataset in one self-contained report
 ```
 
 ---
