@@ -492,6 +492,12 @@ only as a last-resort fallback for coordinates).
 * `var_names` holds gene symbols and must be unique.
 * Symbols must overlap the scRNA-seq reference's row names, or annotation
   produces no usable genes and the run stops.
+* InSituType also needs at least 10 genes shared between a call and the
+  reference profiles. A normalization whose HVG list at a given fraction
+  shares fewer than 10 genes with the reference (for example 30 HVGs of a
+  300-gene panel at the 10% fraction) is skipped with a warning and writes
+  no annotation file; the other normalizations and fractions proceed, and
+  the colormap and the agreement metrics use the annotations that exist.
 * The R stages normalize `-`, `_`, `:`, `/` and spaces to `.`
   (`clean_gene_names()` in `bin/annotation/run_insitutype.R`, and the same
   substitutions in `bin/plotters/hvg_upset_plot.py`). Symbols free of those

@@ -77,6 +77,14 @@ top_ <- strsplit(top_, split = "_")[[1]][2]
 
 # unique_cell_types <- c()
 
+# The panel and the reference must share genes at all; otherwise the gene names do not
+# match (see clean_gene_names) and no fraction could be annotated.
+panel_in_ref <- intersect(colnames(count.expr), rownames(ref.avg))
+if (length(panel_in_ref) == 0) {
+  stop("No common genes found between Reference and Counts after cleaning names!")
+}
+print(paste(length(panel_in_ref), "of", ncol(count.expr), "panel genes are in the reference profiles."))
+
 for (norm_matrix_path in norm_matrices_path) {
   filename <- strsplit(norm_matrix_path, split = "/")[[1]][length(strsplit(norm_matrix_path, split = "/")[[1]])]
   filename <- strsplit(filename, split = "_")[[1]][length(strsplit(filename, split = "_")[[1]])]
@@ -96,9 +104,21 @@ for (norm_matrix_path in norm_matrices_path) {
   # Verify intersection to prevent crashes
   common_genes <- intersect(hvg_list, colnames(count.expr))
   common_genes <- intersect(common_genes, rownames(ref.avg))
-  
-  if (length(common_genes) == 0) {
-    stop("No common genes found between Reference, Counts, and HVG list after cleaning names!")
+
+  # InSituType (alignGenes) stops when the counts and the reference profiles share fewer
+  # than 10 genes. With a small panel and a low HVG fraction (for example 30 HVGs of a
+  # 300-gene panel, of which the reference covers only a part) this happens for some
+  # normalizations and not for others, so the combination is skipped with a warning
+  # instead of failing the whole fraction. A skipped combination writes no annotation
+  # file; the colormap and the agreement metrics use the annotations that exist. A panel
+  # that shares no gene at all with the reference is a naming problem and stops above.
+  if (length(common_genes) < 10) {
+    msg <- sprintf(paste("Skipping InSituType for %s at HVG fraction %s: only %d of its %d HVGs are in the",
+                         "reference profiles and InSituType needs at least 10 shared genes."),
+                   method, top_, length(common_genes), length(hvg_list))
+    warning(msg, immediate. = TRUE)
+    print(msg)
+    next
   }
 
   # If special characters in gene names of count.expr, replace them with "."
