@@ -765,7 +765,7 @@ reported as not computed, with the reason. The same rows are written to
 `reference_version`.
 
 The benchmark values come from `reference/benchmark_reference_<date>.csv`,
-built by the BISTRO-benchmark repository from the benchmark runs and shipped
+built by the [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark) repository from the benchmark runs and shipped
 here with a sidecar `.json` that records the pipeline commits, the cohort and
 the status of the table; the current table is provisional (20 of the 21
 benchmark slides). Set `params.benchmarkReference` in the config to use another
