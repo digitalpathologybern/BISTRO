@@ -676,7 +676,7 @@ nextflow run run_BISTRO.nf -c my_dataset.config -profile full
 ```
 
 Without `-profile` the workflow defaults apply: the benchmark runs and the
-annotation is computed at the working threshold and, because the benchmark
+annotation is computed at the working threshold and, because the benchmark This default is neither configuration: use -profile full to reproduce the manuscript and -profile diagnose for a new dataset.
 takes it as its reference labels, at `1.0`.
 
 Precedence: a profile is applied when `nextflow.config` is read, before the
@@ -752,7 +752,7 @@ which can be layered on with a second `-c` so the dataset config stays free of
 site-specific settings:
 
 ```bash
-nextflow run run_BISTRO.nf -c my_dataset.config -c my_cluster.config
+nextflow run run_BISTRO.nf -c my_dataset.config -c my_cluster.config -profile diagnose
 ```
 
 **5. Read the report.** `output_folder_path/BISTRO_report.html` is
