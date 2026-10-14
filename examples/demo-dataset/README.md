@@ -233,6 +233,7 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 | Parameter | Demo | Manuscript |
 |---|---|---|
 | `hvg_fractions` | `0.25 1.0` | `0.1 0.25 0.5 0.75 1.0` |
+| `annotation_fractions` | `0.25 1.0`, set explicitly | the working threshold (`-profile diagnose`) or every fraction (`-profile full`) |
 | `hvg_n_bootstrap` | 10 | 100 |
 | `hvg_n_random_repeats` | 2 | 5 |
 | `n_boot_ci` | 20 | 200 |
@@ -243,6 +244,12 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 `1.0` has to stay in `hvg_fractions`: the HVG benchmark's reference labels are
 the InSituType calls at 100 % HVG on the `none` normalization, and
 `hvgThreshold` must name one of the fractions actually computed.
+`annotation_fractions` names both demo fractions explicitly because the
+verification reads the `1.0` annotation and the agreement at `hvgThreshold`;
+this also overrides the profiles of `nextflow.config` for the demo, and
+`skip_hvg_bench` is left unset so that `-profile diagnose` can still skip the
+benchmark (the verification then reports it as missing, by design: it checks
+the full configuration).
 
 Pathway analysis is off because `bin/plotters/pathway_analysis_HVG.R` needs
 `GOfuncR` and `msigdbr`, and the `pathway_analysis_hvg` process issues a

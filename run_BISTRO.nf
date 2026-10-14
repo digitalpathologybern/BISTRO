@@ -790,13 +790,19 @@ process annotation_agreement {
 }
 
 // 14. Generate HTML Report
-//     Runs LAST, after all evaluation steps are complete.
-//     Collects all CSVs and produces a self-contained HTML report that opens
-//     with the decision summary, also written to decision_summary.csv beside
-//     the report. The pathway tables live beside the evaluation tree, so
-//     their folder is passed explicitly; their files are also an input of
-//     the process, so that the report never starts before the pathway step
-//     has finished (without the HVG benchmark, nothing else would hold it).
+//     Runs LAST, for every configuration: the inputs of a stage this run
+//     skipped arrive as empty lists, and the skip flags and the resolved
+//     lists (normalization layers, HVG fractions, annotation fractions) are
+//     passed on, so that the generator writes stages_computed.json beside the
+//     report and marks the sections and decision blocks of a skipped stage as
+//     not computed instead of reading files that another configuration may
+//     have left in the run folder. Collects all CSVs and produces a
+//     self-contained HTML report that opens with the decision summary, also
+//     written to decision_summary.csv beside the report. The pathway tables
+//     live beside the evaluation tree, so their folder is passed explicitly;
+//     their files are also an input of the process, so that the report never
+//     starts before the pathway step has finished (without the HVG benchmark,
+//     nothing else would hold it).
 process generate_report {
     label 'python_process'
 
@@ -804,6 +810,12 @@ process generate_report {
     val resultsDir
     val datasetName
     val outputHtml
+    val skipHvgBench
+    val skipAnnotation
+    val skipPathway
+    val normalizations
+    val hvgFractions
+    val annotationFractions
     path _batchDone
     path _transDone
     path _hvgBenchDone
@@ -813,6 +825,7 @@ process generate_report {
     output:
     path "$outputHtml"
     path "decision_summary.csv", optional: true
+    path "stages_computed.json", optional: true
 
     publishDir "${params.output_folder_path}", mode: 'copy'
 
@@ -825,6 +838,12 @@ process generate_report {
         --dataset_name "$datasetName" \\
         --output_html $outputHtml \\
         --pathway_dir "${params.output_folder_path}/${params.outputPathway}" \\
+        --skip_hvg_bench $skipHvgBench \\
+        --skip_annotation $skipAnnotation \\
+        --skip_pathway $skipPathway \\
+        --normalizations "$normalizations" \\
+        --hvg_fractions "$hvgFractions" \\
+        --annotation_fractions "$annotationFractions" \\
         $refArg
     """
 }
@@ -848,6 +867,35 @@ params.referenceAnnotation = params.containsKey('referenceAnnotation') ? params.
 // positions this dataset against. Empty means the newest
 // reference/benchmark_reference_<date>.csv shipped with the pipeline.
 params.benchmarkReference = params.containsKey('benchmarkReference') ? params.benchmarkReference : ''
+
+// Normalization layers to compute, as a space-separated list of names (the
+// suffixes of the norm/ files). Every downstream step (HVG selection, the
+// benchmark, the annotation, the evaluations) follows the layers actually
+// produced. 'none' is mandatory: the annotation reference and the raw-count
+// rows of the decision summary depend on it. A name that is not implemented
+// is reported with a warning and skipped (the list of implemented layers is
+// NORMALIZATIONS_AVAILABLE at the top of the workflow; keep both in step).
+params.normalizations = params.containsKey('normalizations') ? params.normalizations
+    : 'none cpm cp10k cp100 tmm scran deseq2 areaNorm scTransform spanorm-logpac spanorm-pearson'
+
+// HVG fractions at which cell-type annotation and the pathway analysis run: a
+// space-separated subset of hvg_fractions that contains hvgThreshold, or one
+// of the sentinels 'threshold' (hvgThreshold only, the default and the
+// setting of the diagnose profile) and 'all' (every fraction of
+// hvg_fractions, the full profile). The sentinels exist because a profile of
+// nextflow.config is applied before the -c config files and cannot read their
+// hvg_fractions or hvgThreshold. When the HVG benchmark runs without a
+// referenceAnnotation, 1.0 is added automatically: its reference labels are
+// the annotation of the none layer at 1.0. HVG selection itself and the
+// UpSet plot keep hvg_fractions.
+params.annotation_fractions = params.containsKey('annotation_fractions') ? params.annotation_fractions : 'threshold'
+
+// Toggle defaults, so that a config that omits them does not trigger the
+// "access to undefined parameter" warning. The profiles of nextflow.config
+// set skip_hvg_bench (diagnose: true, full: false).
+params.skip_annotation = params.containsKey('skip_annotation') ? params.skip_annotation : false
+params.skip_pathway    = params.containsKey('skip_pathway')    ? params.skip_pathway    : false
+params.skip_hvg_bench  = params.containsKey('skip_hvg_bench')  ? params.skip_hvg_bench  : false
 
 workflow {
 
@@ -910,6 +958,90 @@ workflow {
     }
 
     // ========================================================================
+    // Normalization layers to run (params.normalizations)
+    // ========================================================================
+    // Names are matched to the implemented layers ignoring case, so that
+    // SpaNorm-logpac selects spanorm-logpac; a name that is not implemented
+    // is reported and skipped, and the run goes on with the layers it knows.
+    def NORMALIZATIONS_AVAILABLE = ['none', 'cpm', 'cp10k', 'cp100', 'tmm', 'scran', 'deseq2',
+                                    'areaNorm', 'scTransform', 'spanorm-logpac', 'spanorm-pearson']
+    def normsRequested = params.normalizations.toString().trim().split(/\s+/).toList().findAll { it }
+    def norms = []
+    normsRequested.each { name ->
+        def known = NORMALIZATIONS_AVAILABLE.find { it.equalsIgnoreCase(name) }
+        if (known == null) {
+            log.warn "params.normalizations: '${name}' is not implemented and is skipped; " +
+                     "available: ${NORMALIZATIONS_AVAILABLE.join(' ')}"
+        }
+        else if (!norms.contains(known)) {
+            norms.add(known)
+        }
+    }
+    if (!norms.contains('none')) {
+        error "params.normalizations = '${params.normalizations}' must include 'none', the " +
+              "raw-count layer: the annotation reference and the raw-count rows of the " +
+              "decision summary depend on it."
+    }
+    log.info "Normalization layers to run (${norms.size()}): ${norms.join(' ')}"
+
+    // ========================================================================
+    // HVG fractions for annotation and pathway (params.annotation_fractions)
+    // ========================================================================
+    // Fractions are compared by value and written the way the HVG selection
+    // names its files (top_<fraction>_selected_hvg_per_method.csv: 1 -> 1.0,
+    // 0.10 -> 0.1).
+    def fracKey = { v ->
+        try {
+            return Double.toString(Double.parseDouble(v.toString().trim()))
+        }
+        catch (NumberFormatException e) {
+            error "'${v}' is not a number: hvg_fractions, hvgThreshold and annotation_fractions " +
+                  "take fractions between 0 and 1"
+        }
+    }
+    def hvgFracKeys = params.hvg_fractions.toString().trim().split(/\s+/).toList()
+                          .findAll { it }.collect { fracKey(it) }.unique()
+    // a plain assignment: the DSL2 compiler rejects a `def` whose initializer
+    // reads a name that is also a process input (hvgThreshold, annotation_agreement)
+    thresholdKey = fracKey(hvgThreshold)
+    if (!hvgFracKeys.contains(thresholdKey)) {
+        error "hvgThreshold = '${hvgThreshold}' must be one of hvg_fractions ('${params.hvg_fractions}'): " +
+              "the annotation agreement reads the annotations at that fraction."
+    }
+    def annoSetting = params.annotation_fractions.toString().trim()
+    def annoFracs
+    if (!annoSetting || annoSetting.equalsIgnoreCase('threshold')) {
+        annoFracs = [thresholdKey]
+    }
+    else if (annoSetting.equalsIgnoreCase('all')) {
+        annoFracs = hvgFracKeys.collect()
+    }
+    else {
+        annoFracs = annoSetting.split(/\s+/).toList().findAll { it }.collect { fracKey(it) }.unique()
+    }
+    def annoOutside = annoFracs.findAll { !hvgFracKeys.contains(it) }
+    if (annoOutside) {
+        error "params.annotation_fractions = '${annoSetting}' must be a subset of hvg_fractions " +
+              "('${params.hvg_fractions}'); not selected by the HVG selection: ${annoOutside.join(' ')}"
+    }
+    if (!annoFracs.contains(thresholdKey)) {
+        error "params.annotation_fractions = '${annoSetting}' must include hvgThreshold (${hvgThreshold}), " +
+              "the fraction the annotation agreement reads."
+    }
+    if (!skip_hvg_bench && !referenceAnnotation && !annoFracs.contains('1.0')) {
+        if (!hvgFracKeys.contains('1.0')) {
+            error "hvg_fractions ('${params.hvg_fractions}') must include 1.0 when the HVG benchmark " +
+                  "runs without a referenceAnnotation: its reference labels are the annotation of " +
+                  "the none layer at 1.0 (the full gene set)."
+        }
+        annoFracs.add('1.0')
+        log.info "annotation_fractions: 1.0 added to '${annoSetting}' because the HVG benchmark runs " +
+                 "without a referenceAnnotation and takes the 1.0 none-layer annotation as its reference labels"
+    }
+    annoFracs = annoFracs.sort { Double.parseDouble(it) }
+    log.info "HVG selection at ${hvgFracKeys.join(' ')}; annotation and pathway at ${annoFracs.join(' ')}"
+
+    // ========================================================================
     // STEP 1: Read zarr
     // ========================================================================
     (countMatrix, rawMetadata) = readZarr(zarrFile, outputNorm)
@@ -920,25 +1052,64 @@ workflow {
     (metadataMatrix, fovInfo) = assignFOV(rawMetadata, technology, outputNorm)
 
     // ========================================================================
-    // STEP 2: Normalization (all methods in parallel)
+    // STEP 2: Normalization (the layers of params.normalizations, in parallel)
     // ========================================================================
-    sctransformFile = scTransformV2(countMatrix, outputNorm)
-    (areaNormFile, areaSFFile) = areaNorm(countMatrix, metadataMatrix, outputNorm)
-    (cpmNormFile, cpmSFFile) = cpmNorm(countMatrix, outputNorm)
-    (cp10kNormFile, cp10kSFFile) = cp10kNorm(countMatrix, outputNorm)
-    (cp100NormFile, cp100SFFile) = cp100Norm(countMatrix, outputNorm)
-    (tmmNormFile, tmmSFFile) = tmmNorm(countMatrix, outputNorm)
-    (scranNormFile, scranSFFile) = scranNorm(countMatrix, outputNorm)
-    (deseq2NormFile, deseq2SFFile) = deseq2Norm(countMatrix, outputNorm)
-    spaNormFileLog = spaNormLog(countMatrix, metadataMatrix, outputNorm, separate_fovs, technology)
-    spaNormFilePears = spaNormPearson(countMatrix, metadataMatrix, outputNorm, separate_fovs, technology)
+    // Each process is called only when its layer is listed, so the run holds
+    // exactly the layers it was asked for. The outputs are gathered in a fixed
+    // order, so that the collected list every downstream step receives is the
+    // same from run to run; the size-factor outputs are not collected.
+    def normOutputs = []
+    if (norms.contains('areaNorm')) {
+        (areaNormFile, areaSFFile) = areaNorm(countMatrix, metadataMatrix, outputNorm)
+        normOutputs.add(areaNormFile)
+    }
+    if (norms.contains('cpm')) {
+        (cpmNormFile, cpmSFFile) = cpmNorm(countMatrix, outputNorm)
+        normOutputs.add(cpmNormFile)
+    }
+    if (norms.contains('cp10k')) {
+        (cp10kNormFile, cp10kSFFile) = cp10kNorm(countMatrix, outputNorm)
+        normOutputs.add(cp10kNormFile)
+    }
+    if (norms.contains('cp100')) {
+        (cp100NormFile, cp100SFFile) = cp100Norm(countMatrix, outputNorm)
+        normOutputs.add(cp100NormFile)
+    }
+    if (norms.contains('tmm')) {
+        (tmmNormFile, tmmSFFile) = tmmNorm(countMatrix, outputNorm)
+        normOutputs.add(tmmNormFile)
+    }
+    if (norms.contains('scran')) {
+        (scranNormFile, scranSFFile) = scranNorm(countMatrix, outputNorm)
+        normOutputs.add(scranNormFile)
+    }
+    if (norms.contains('deseq2')) {
+        (deseq2NormFile, deseq2SFFile) = deseq2Norm(countMatrix, outputNorm)
+        normOutputs.add(deseq2NormFile)
+    }
+    // the raw-count layer is mandatory (validated above)
     (noneFile, noneSFFile) = noneNorm(countMatrix, outputNorm)
+    normOutputs.add(noneFile)
+    if (norms.contains('scTransform')) {
+        sctransformFile = scTransformV2(countMatrix, outputNorm)
+        normOutputs.add(sctransformFile)
+    }
+    if (norms.contains('spanorm-logpac')) {
+        spaNormFileLog = spaNormLog(countMatrix, metadataMatrix, outputNorm, separate_fovs, technology)
+        normOutputs.add(spaNormFileLog)
+    }
+    if (norms.contains('spanorm-pearson')) {
+        spaNormFilePears = spaNormPearson(countMatrix, metadataMatrix, outputNorm, separate_fovs, technology)
+        normOutputs.add(spaNormFilePears)
+    }
 
     // ========================================================================
-    // STEP 3: Collect normalization outputs
+    // STEP 3: Collect normalization outputs (the layers actually produced)
     // ========================================================================
-    sfnormalizedCSVChannel = areaNormFile.concat(cpmNormFile, cp10kNormFile, cp100NormFile, tmmNormFile, scranNormFile, deseq2NormFile, noneFile)
-    allNormDataCSVChannel = sfnormalizedCSVChannel.concat(sctransformFile, spaNormFileLog, spaNormFilePears)
+    allNormDataCSVChannel = normOutputs[0]
+    for (int i = 1; i < normOutputs.size(); i++) {
+        allNormDataCSVChannel = allNormDataCSVChannel.concat(normOutputs[i])
+    }
     allNormCollected = allNormDataCSVChannel.collect()
 
     // ========================================================================
@@ -953,14 +1124,25 @@ workflow {
     hvgCollected = selectedHVGCSV.collect()
 
     // ========================================================================
-    // STEP 6: Pathway analysis
+    // STEP 5b: HVG selections at the fractions of annotation_fractions
+    // ========================================================================
+    // hvg_fractions drives the HVG selection and the UpSet plot above; the
+    // annotation and the pathway analysis consume only the fractions resolved
+    // into annoFracs, one top_<fraction>_selected_hvg_per_method.csv each.
+    annoHVGCSV = selectedHVGCSV.flatMap().filter { f ->
+        def m = (f.name =~ /^top_([0-9.]+)_/)
+        m ? annoFracs.contains(fracKey(m[0][1])) : false
+    }
+
+    // ========================================================================
+    // STEP 6: Pathway analysis (at the annotation fractions)
     // ========================================================================
     // Default: empty channel when the pathway step is skipped, so generate_report
     // still has something to consume for its `_pathwayDone` input.
     pathwayDone = Channel.empty().collect()
 
     if (!skip_pathway) {
-        (_, pathwayCSVs) = pathway_analysis_hvg(selectedHVGCSV.flatMap(), outputPlots, outputPathway)
+        (_, pathwayCSVs) = pathway_analysis_hvg(annoHVGCSV, outputPlots, outputPathway)
         pathwayDone = pathwayCSVs.collect()
     }
 
@@ -970,7 +1152,7 @@ workflow {
     //_ = gsva_analysis(selectedHVGCSV.flatMap(), allNormDataCSVChannel.collect(), outputPlots)
 
     // ========================================================================
-    // STEP 8: Cell type annotation (InSituType)
+    // STEP 8: Cell type annotation (InSituType, at the annotation fractions)
     // ========================================================================
     // Reference annotation eventually handed to hvg_benchmark. Declared here,
     // outside the skip_annotation block, so it is always in scope for STEP 12.
@@ -980,7 +1162,7 @@ workflow {
 
     if (!skip_annotation) {
         scReferenceFile = file(params.scReferenceFile)
-        annotations = insitutype_annotation(scReferenceFile, countMatrix, allNormCollected, metadataMatrix, selectedHVGCSV.flatMap(), outputAnno)
+        annotations = insitutype_annotation(scReferenceFile, countMatrix, allNormCollected, metadataMatrix, annoHVGCSV, outputAnno)
         palette_csv = cell_type_to_colormap(annotations.collect(), color_list)
         annoCollected = annotations.collect()
 
@@ -1056,12 +1238,15 @@ workflow {
         )
         hvgBenchCollected = hvgBenchResults.collect()
     }
-    
-        
+
+    // ========================================================================
+    // STEP 13: Annotation Agreement
+    // ========================================================================
+    // Default: empty channel when the annotation step is skipped, so
+    // generate_report still has something to consume for its `_ariDone` input.
+    ariCollected = Channel.empty().collect()
+
     if (!skip_annotation) {
-        // ========================================================================
-        // STEP 13: Annotation Agreement
-        // ========================================================================
         ariResults = annotation_agreement(
             nextflowOutputPath + '/' + outputAnno,
             hvgThreshold,
@@ -1069,20 +1254,29 @@ workflow {
             datasetName,
             annoCollected
         )
-    
-
-        // ========================================================================
-        // STEP 14: Generate HTML Report
-        // ========================================================================
-        generate_report(
-            nextflowOutputPath + '/' + outputEval,
-            datasetName,
-            'BISTRO_report.html',
-            batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).collect(),
-            transSummary.mix(transPC1).collect(),
-            hvgBenchCollected.ifEmpty([]),
-            ariResults,
-            pathwayDone.ifEmpty([])
-        )
+        ariCollected = ariResults.collect()
     }
+
+    // ========================================================================
+    // STEP 14: Generate HTML Report (every configuration)
+    // ========================================================================
+    // The report runs whatever was skipped: the inputs of a skipped stage
+    // arrive as empty lists, and the flags and the resolved lists tell the
+    // generator which sections to mark as not computed (stages_computed.json).
+    generate_report(
+        nextflowOutputPath + '/' + outputEval,
+        datasetName,
+        'BISTRO_report.html',
+        skip_hvg_bench ? 'true' : 'false',
+        skip_annotation ? 'true' : 'false',
+        skip_pathway ? 'true' : 'false',
+        norms.join(' '),
+        hvgFracKeys.join(' '),
+        annoFracs.join(' '),
+        batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).collect(),
+        transSummary.mix(transPC1).collect(),
+        hvgBenchCollected.ifEmpty([]),
+        ariCollected.ifEmpty([]),
+        pathwayDone.ifEmpty([])
+    )
 }

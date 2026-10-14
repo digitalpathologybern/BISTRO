@@ -57,7 +57,15 @@ DECISION LAYER
 ```
 
 Normalizations evaluated: `none`, `cpm`, `cp10k`, `cp100`, `tmm`, `scran`,
-`deseq2`, `areaNorm`, `SpaNorm-logpac`, `SpaNorm-pearson`, `scTransform`.
+`deseq2`, `areaNorm`, `scTransform`, `spanorm-logpac`, `spanorm-pearson`.
+Which of them run is set by `params.normalizations` (default: all eleven;
+`none` is mandatory), and every downstream step follows the layers produced.
+
+BISTRO ships two configurations as Nextflow profiles: `diagnose`, the
+lightweight diagnostic configuration recommended for a new dataset (no HVG
+benchmark, annotation at the working HVG threshold only), and `full`, the
+settings used throughout the manuscript. See
+[Configurations](#configurations-the-diagnose-and-full-profiles).
 
 All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 
@@ -391,6 +399,7 @@ Results land in `examples/demo-dataset/demo_output/`:
 |---|---|
 | `BISTRO_report.html` | self-contained HTML report, ~1.1 MB |
 | `decision_summary.csv` | the decision summary of the report as a table |
+| `stages_computed.json` | which stage ran and which the configuration skipped |
 | `norm/` | the 11 normalized count matrices |
 | `hvg/` | per-method HVG tables and selections |
 | `annotation/` | InSituType calls per normalization |
@@ -573,6 +582,11 @@ params {
     separate_fovs = '1'            // SpaNorm per-FOV ('1') or global ('0')
     add_global    = '0'
 
+    // ── Normalization layers ────────────────────────────────────────────
+    // Space-separated; 'none' is mandatory; a name that is not implemented
+    // is reported with a warning and skipped. Default: all eleven.
+    // normalizations = 'none cpm cp10k cp100 tmm scran deseq2 areaNorm scTransform spanorm-logpac spanorm-pearson'
+
     // ── Output ──────────────────────────────────────────────────────────
     output_folder_path = '/path/to/output/MyDataset/'
     outputNorm = 'norm'; outputHVG = 'hvg'; outputAnno = 'annotation'
@@ -588,6 +602,15 @@ params {
     hvg_seed             = 42
     hvgThreshold         = '0.75'
 
+    // ── Annotation fractions ────────────────────────────────────────────
+    // HVG fractions at which InSituType annotation and the pathway analysis
+    // run: a subset of hvg_fractions containing hvgThreshold, or 'threshold'
+    // (hvgThreshold only, the default) or 'all' (every fraction of
+    // hvg_fractions). 1.0 is added automatically when the HVG benchmark runs
+    // without a referenceAnnotation. The profiles set it; a value here
+    // overrides them, so leave it commented when you use them.
+    // annotation_fractions = 'threshold'
+
     n_boot_ci            = 200     // bootstrap reps for τ² CI
 
     // ── Reference annotation (HVG benchmark, Phase 4b) ───────────────────
@@ -599,10 +622,17 @@ params {
     // ── Toggles ─────────────────────────────────────────────────────────
     skip_annotation = false
     skip_pathway    = false
-    skip_hvg_bench  = false
+    // skip_hvg_bench = false      // set by the profiles (diagnose: true,
+                                   // full: false); a value here overrides them
     restore_published = true       // skip a step if its outputs already exist
 }
 ```
+
+`hvg_fractions` drives the HVG selection (one table per layer and fraction)
+and the UpSet plot; `annotation_fractions` says at which of those fractions
+the cell-type annotation and the pathway analysis run. By default that is the
+working threshold alone, which is the only fraction the annotation agreement
+reads.
 
 ### Reference annotation for the HVG benchmark
 
@@ -625,6 +655,38 @@ column (a single-column CSV also works). Setting it when the annotation step
 against an external ground truth. If the combination is misconfigured, the
 run aborts before any process is scheduled with a message naming the three
 ways out.
+
+### Configurations: the `diagnose` and `full` profiles
+
+`nextflow.config` at the repository root defines two profiles, selected with
+`-profile`:
+
+| Profile | HVG benchmark | Annotation and pathway analysis | Use |
+|---|---|---|---|
+| `diagnose` | skipped (`skip_hvg_bench = true`) | at the working threshold only (`annotation_fractions = 'threshold'`, that is `hvgThreshold`) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
+| `full` | run (`skip_hvg_bench = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the settings used throughout the manuscript |
+
+Both run every layer of `normalizations`, the batch-effect evaluation, the
+transformation analysis, HVG selection at every fraction of `hvg_fractions`,
+the annotation agreement and the report with its decision summary.
+
+```bash
+nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
+nextflow run run_BISTRO.nf -c my_dataset.config -profile full
+```
+
+Without `-profile` the workflow defaults apply: the benchmark runs and the
+annotation is computed at the working threshold and, because the benchmark
+takes it as its reference labels, at `1.0`.
+
+Precedence: a profile is applied when `nextflow.config` is read, before the
+`-c` files, so a dataset config that sets `skip_hvg_bench` or
+`annotation_fractions` itself overrides the profile (the sample configs keep
+both lines commented). `annotation_fractions` takes the sentinels `threshold`
+and `all` for the same reason: the profile cannot read the `hvgThreshold` or
+`hvg_fractions` of a config applied after it, so `run_BISTRO.nf` resolves them.
+The report records which stages ran in `stages_computed.json` (see
+[Outputs](#outputs)).
 
 The `process { ... }` block at the bottom of the file controls resources and
 `module load` commands; adjust for your cluster.
@@ -677,10 +739,11 @@ parameter is documented in [Configuration](#configuration).
 set for datasets of up to ~10⁶ cells × 18,000 genes. For a smaller panel,
 reduce it; see the table under [Hardware](#hardware).
 
-**4. Run.**
+**4. Run.** For a new dataset, start with the `diagnose` profile; `full`
+reproduces the manuscript settings, with the HVG benchmark:
 
 ```bash
-nextflow run run_BISTRO.nf -c my_dataset.config
+nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
 ```
 
 On a cluster, add an executor and per-label environment setup. The pattern is
@@ -721,6 +784,8 @@ not collide, and it forwards exit codes so it is safe to wrap in `cron`,
 | `Importing the numpy C-extensions failed` | `PYTHONPATH` from environment modules is shadowing the conda env; clear it (`env -u PYTHONPATH ...`) |
 | Annotation step fails on missing `total_counts_Negative` | add the column, or set `skip_annotation = true` |
 | `module load CMake` not found | only the pathway step does this; set `skip_pathway = true` off-cluster |
+| `WARN: params.normalizations: '...' is not implemented and is skipped` | a layer name that BISTRO does not know; the warning lists the available names, and the run goes on without that layer |
+| `-profile diagnose` still runs the HVG benchmark | the dataset config sets `skip_hvg_bench` itself, which overrides the profile; comment the line out |
 
 ---
 
@@ -745,8 +810,16 @@ sub-directory names declared in the config:
     ├── hvg_benchmark/                   # per-layer × per-fraction clustering / coherence / AUROC
     └── annotation_agreement/            # pairwise ARI between normalizations
 ├── decision_summary.csv                 # decision layer: the decision summary as a table
+├── stages_computed.json                 # decision layer: which stage ran and which the configuration skipped
 └── BISTRO_report.html                   # decision layer: all diagnostics for this dataset in one self-contained report
 ```
+
+The report and the decision summary are written for every configuration,
+including runs with `skip_annotation = true` or `skip_hvg_bench = true`. A
+section whose stage the run skipped is marked as not computed, with the
+reason; `stages_computed.json` records the configuration the workflow
+resolved (skip flags, normalization layers, HVG and annotation fractions), the
+status of every stage, of every report section and of every decision block.
 
 ### Decision summary
 
@@ -758,7 +831,8 @@ band and recommended action; residual FOV effect by normalization; variance
 stabilization; normalization by analytical goal; highly variable gene (HVG)
 threshold; and a caveat on annotation agreement. A block whose inputs the run
 did not write (for example the HVG benchmark under `skip_hvg_bench = true`) is
-reported as not computed, with the reason. The same rows are written to
+reported as not computed, with the reason, and that status agrees with
+`stages_computed.json`. The same rows are written to
 `decision_summary.csv` beside the report, with the columns `block`,
 `quantity`, `dataset_value`, `benchmark_median`, `benchmark_min`,
 `benchmark_max`, `percentile_rank`, `band`, `recommendation` and
@@ -854,11 +928,12 @@ and `'0'`. Three configs deviate deliberately:
 
 ### Running them
 
-One invocation per dataset:
+One invocation per dataset, with the `full` profile (the manuscript settings:
+HVG benchmark on, annotation at every fraction):
 
 ```bash
 for cfg in sample_configs/*.config; do
-    nextflow run run_BISTRO.nf -c "$cfg"
+    nextflow run run_BISTRO.nf -c "$cfg" -profile full
 done
 ```
 

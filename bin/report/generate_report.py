@@ -13,7 +13,17 @@ Usage
         --results_dir /path/to/evaluation_output/ \\
         --dataset_name MyDataset \\
         --output_html /path/to/BISTRO_report.html \\
-        [--pathway_dir /path/to/pathway/] [--reference benchmark_reference.csv]
+        [--pathway_dir /path/to/pathway/] [--reference benchmark_reference.csv] \\
+        [--skip_hvg_bench true|false] [--skip_annotation true|false] \\
+        [--skip_pathway true|false] [--normalizations "none cpm ..."] \\
+        [--hvg_fractions "0.1 0.25 0.5 0.75 1.0"] [--annotation_fractions "0.75 1.0"]
+
+The skip flags and the lists are what run_BISTRO.nf resolved for the run. From
+them the generator writes stages_computed.json beside the report and marks the
+sections and the decision blocks of a skipped stage as not computed, instead
+of reading files that another configuration may have left in the run folder.
+Without them (an offline call on a run folder) the stages are inferred from
+the files found, and stages_computed.json says so.
 """
 
 import argparse
@@ -1153,6 +1163,129 @@ def resolve_pathway_dir(results_dir, pathway_dir=None):
     return os.path.join(parent, 'pathway')
 
 
+# ----------------------------------------------------------------------------
+# Stages of a run
+# ----------------------------------------------------------------------------
+# The workflow passes its skip flags and the lists it resolved (normalization
+# layers, HVG fractions, annotation fractions). A stage skipped by
+# configuration is reported as not computed with that reason, in the report
+# sections, in the decision summary and in stages_computed.json, and its files
+# are never read: the run folder may hold files of an earlier configuration
+# (restore_published, a previous full run). Without the flags the stages are
+# inferred from the files found, and the JSON records that the flags were not
+# passed. The "missing input" texts are shared with collect_run_metrics so that
+# the decision summary and the JSON always give the same reason.
+
+STAGES = [
+    ('batch_effect', 'FOV batch-effect evaluation', None),
+    ('transformation', 'Variance stabilization analysis', None),
+    ('hvg_benchmark', 'HVG selection benchmark', 'skip_hvg_bench'),
+    ('annotation', 'Cell-type annotation (InSituType)', 'skip_annotation'),
+    ('annotation_agreement', 'Annotation agreement', 'skip_annotation'),
+    ('pathway', 'Pathway analysis of the selected HVGs', 'skip_pathway'),
+]
+STAGE_LABELS = {key: label for key, label, _ in STAGES}
+MISSING_INPUT = {
+    'batch_effect': 'no *_batch_effect_summary.csv under the evaluation folder',
+    'transformation': 'no *_transformation_summary.csv under the evaluation folder',
+    'hvg_benchmark': ('no hvg_benchmark/checkpoints/*.csv under the evaluation '
+                      'folder (the HVG benchmark was skipped or did not finish)'),
+    'annotation': 'no annotation/*_annotation.csv beside the evaluation folder',
+    'annotation_agreement': ('no *_pairwise_ari_*.csv under the evaluation '
+                             'folder (the annotation step was skipped)'),
+    'pathway': ('no pathway_analysis_top_<fraction>_HVG_Hallmarks.csv in the '
+                'pathway folder (the pathway step was skipped)'),
+}
+SECTION_NAMES = ['1. FOV Batch Effect Evaluation',
+                 '2. Variance Stabilization Analysis',
+                 '3. HVG Selection Benchmark',
+                 '4. Cell Type Annotation Agreement']
+
+
+def parse_flag(value):
+    """'true'/'false' in any case, 1/0, or '' (not given) -> True/False/None."""
+    if value is None or isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ('', 'none', 'null'):
+        return None
+    if text in ('true', 't', 'yes', 'y', '1'):
+        return True
+    if text in ('false', 'f', 'no', 'n', '0'):
+        return False
+    raise ValueError(f'not a boolean flag: {value!r}')
+
+
+def parse_list(value):
+    """Space-separated list -> list of strings; empty or None -> None."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        items = [str(v) for v in value]
+    else:
+        items = str(value).split()
+    return items if items else None
+
+
+def skipped_reason(flag_name):
+    return f'skipped by configuration ({flag_name} = true)'
+
+
+def resolve_stages(results_dir, config=None, pathway_dir=None):
+    """
+    Which stage of the run was computed, which was skipped by configuration
+    and which left no files.
+
+    config maps skip_hvg_bench, skip_annotation and skip_pathway to True,
+    False or None (None: the flag was not passed and the stage is inferred
+    from its files). Returns {stage: {'label', 'skipped', 'computed',
+    'reason', 'source'}} in the order of STAGES.
+    """
+    config = config or {}
+    pdir = resolve_pathway_dir(results_dir, pathway_dir)
+    parent = os.path.dirname(os.path.abspath(results_dir.rstrip(os.sep)))
+    found = {}
+    found['batch_effect'] = _find_input(results_dir, 'batch_effect',
+                                        '*_batch_effect_summary.csv')
+    found['transformation'] = _find_input(results_dir, 'transformation',
+                                          '*_transformation_summary.csv')
+    checkpoints = sorted(glob(os.path.join(results_dir, 'hvg_benchmark',
+                                           'checkpoints', '*.csv')))
+    found['hvg_benchmark'] = os.path.dirname(checkpoints[0]) if checkpoints else None
+    annotations = sorted(glob(os.path.join(parent, 'annotation', '*_annotation.csv')))
+    found['annotation'] = os.path.dirname(annotations[0]) if annotations else None
+    found['annotation_agreement'] = _find_input(results_dir, 'annotation_agreement',
+                                                '*_pairwise_ari_*.csv')
+    pathway_tables = sorted(glob(os.path.join(
+        pdir, 'pathway_analysis_top_*_HVG_Hallmarks.csv')))
+    found['pathway'] = pdir if pathway_tables else None
+
+    stages = {}
+    for key, label, flag in STAGES:
+        flag_value = config.get(flag) if flag else None
+        skipped = bool(flag_value)
+        if skipped:
+            computed, reason, source = False, skipped_reason(flag), None
+        elif found[key] is not None:
+            computed, reason, source = True, None, found[key]
+        elif key == 'annotation' and flag_value is False:
+            # the workflow ran it; its files live outside the evaluation tree
+            # under the folder the config names, which may not be annotation/
+            computed, reason, source = True, None, None
+        else:
+            computed, source = False, None
+            reason = MISSING_INPUT[key]
+            if flag and flag_value is None:
+                reason += ' [inferred from the files: the workflow did not pass its flags]'
+        stages[key] = {'label': label, 'skipped': skipped, 'computed': computed,
+                       'reason': reason, 'source': source}
+    return stages
+
+
+def _not_computed_notice(reason):
+    return f'<p style="color:#b26a00"><b>Not computed.</b> {reason}.</p>\n'
+
+
 def _bias_shift_pct(n_fov, slope):
     """End-to-end bias shift, 100 x (exp(N_FOV x |slope|) - 1), the formula of
     Supplementary Table 2, applied to the slope it is given (the decision
@@ -1180,7 +1313,7 @@ def _mean_ari_against_others(ari, layer):
 
 
 def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
-                        z_flag=1.5):
+                        z_flag=1.5, skipped=None):
     """
     Gather the quantities the decision summary needs from the files a run
     writes, in the long format of the reference table.
@@ -1210,12 +1343,17 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
                                        per layer: mean pairwise ARI against
                                        the other methods
 
+    skipped maps an input group ('hvg_benchmark', 'pathway',
+    'annotation_agreement') to the reason the run skipped it; such a group is
+    reported as not found with that reason and its files are not read.
+
     The same function builds the reference table (BISTRO-benchmark,
     reference/build_reference.py), so the dataset and the benchmark are
     always computed by one implementation.
     """
     rows = []
     inputs = {}
+    skipped = dict(skipped or {})
     dataset = dataset_name
     platform = None
 
@@ -1238,8 +1376,7 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     if summary_path is None:
         inputs['batch_effect'] = {
             'found': False, 'path': None,
-            'reason': ('no *_batch_effect_summary.csv under the evaluation '
-                       'folder')}
+            'reason': MISSING_INPUT['batch_effect']}
     else:
         summ = pd.read_csv(summary_path)
         summ['layer'] = summ['layer'].map(canonical_layer)
@@ -1289,8 +1426,7 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     if trans_path is None:
         inputs['transformation'] = {
             'found': False, 'path': None,
-            'reason': ('no *_transformation_summary.csv under the '
-                       'evaluation folder')}
+            'reason': MISSING_INPUT['transformation']}
     else:
         trans = pd.read_csv(trans_path)
         inputs['transformation'] = {'found': True, 'path': trans_path,
@@ -1302,18 +1438,22 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
                     transformation=str(r['transformation']))
 
     # ---- HVG benchmark ------------------------------------------------------
-    hvg_files = sorted(glob(os.path.join(results_dir, 'hvg_benchmark',
-                                         'checkpoints', '*.csv')))
-    if not hvg_files:
-        hvg_files = sorted(f for f in glob(
-            os.path.join(results_dir, '**', 'hvg_benchmark', 'checkpoints',
-                         '*.csv'), recursive=True))
-    if not hvg_files:
+    if 'hvg_benchmark' in skipped:
+        hvg_files = []
+    else:
+        hvg_files = sorted(glob(os.path.join(results_dir, 'hvg_benchmark',
+                                             'checkpoints', '*.csv')))
+        if not hvg_files:
+            hvg_files = sorted(f for f in glob(
+                os.path.join(results_dir, '**', 'hvg_benchmark', 'checkpoints',
+                             '*.csv'), recursive=True))
+    if 'hvg_benchmark' in skipped:
+        inputs['hvg_benchmark'] = {
+            'found': False, 'path': None, 'reason': skipped['hvg_benchmark']}
+    elif not hvg_files:
         inputs['hvg_benchmark'] = {
             'found': False, 'path': None,
-            'reason': ('no hvg_benchmark/checkpoints/*.csv under the '
-                       'evaluation folder (the HVG benchmark was skipped or '
-                       'did not finish)')}
+            'reason': MISSING_INPUT['hvg_benchmark']}
     else:
         frames = []
         for f in hvg_files:
@@ -1357,12 +1497,15 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
 
     # ---- pathway neutrality -------------------------------------------------
     pdir = resolve_pathway_dir(results_dir, pathway_dir)
-    pw_files = sorted(glob(os.path.join(pdir, 'pathway_analysis_top_*_HVG_Hallmarks.csv')))
-    if not pw_files:
+    pw_files = [] if 'pathway' in skipped else sorted(glob(
+        os.path.join(pdir, 'pathway_analysis_top_*_HVG_Hallmarks.csv')))
+    if 'pathway' in skipped:
+        inputs['pathway'] = {
+            'found': False, 'path': None, 'reason': skipped['pathway']}
+    elif not pw_files:
         inputs['pathway'] = {
             'found': False, 'path': None,
-            'reason': ('no pathway_analysis_top_<fraction>_HVG_Hallmarks.csv '
-                       'in the pathway folder (the pathway step was skipped)')}
+            'reason': MISSING_INPUT['pathway']}
     else:
         inputs['pathway'] = {'found': True, 'path': pdir, 'reason': None}
         for f in pw_files:
@@ -1395,13 +1538,16 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
                     layer=canonical_layer(method), hvg_fraction=frac)
 
     # ---- annotation agreement -----------------------------------------------
-    ari_path = _find_input(results_dir, 'annotation_agreement',
-                           '*_pairwise_ari_*.csv')
-    if ari_path is None:
+    ari_path = None if 'annotation_agreement' in skipped else _find_input(
+        results_dir, 'annotation_agreement', '*_pairwise_ari_*.csv')
+    if 'annotation_agreement' in skipped:
         inputs['annotation_agreement'] = {
             'found': False, 'path': None,
-            'reason': ('no *_pairwise_ari_*.csv under the evaluation '
-                       'folder (the annotation step was skipped)')}
+            'reason': skipped['annotation_agreement']}
+    elif ari_path is None:
+        inputs['annotation_agreement'] = {
+            'found': False, 'path': None,
+            'reason': MISSING_INPUT['annotation_agreement']}
     else:
         ari = _read_ari_matrix(ari_path)
         inputs['annotation_agreement'] = {'found': True, 'path': ari_path,
@@ -2198,7 +2344,7 @@ def _block_caveat(metrics, inputs, ref, version, bands):
 
 
 def build_decision_summary(results_dir, reference_path=None, bands=None,
-                           pathway_dir=None, dataset_name=None):
+                           pathway_dir=None, dataset_name=None, skipped=None):
     """
     Compute the six blocks of the decision summary for one run.
 
@@ -2216,6 +2362,10 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
         Where the pathway tables are (default: beside the evaluation tree).
     dataset_name : str or None
         Name used for the dataset when the run files do not carry one.
+    skipped : dict or None
+        Input groups the run skipped by configuration, mapped to the reason
+        (see collect_run_metrics); their blocks are reported as not computed
+        with that reason and their files are not read.
 
     Returns
     -------
@@ -2228,7 +2378,11 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
     z_flag = float(bands.get('pathway_neutrality', {}).get('z_flag', 1.5))
     metrics, inputs = collect_run_metrics(results_dir, pathway_dir=pathway_dir,
                                           dataset_name=dataset_name,
-                                          z_flag=z_flag)
+                                          z_flag=z_flag, skipped=skipped)
+    if skipped:
+        notes.append('not computed because this run skipped them: '
+                     + '; '.join(f'{STAGE_LABELS.get(k, k)} ({v})'
+                                 for k, v in skipped.items()))
     if not reference_path:
         reference_path = find_default_reference()
         if reference_path is None:
@@ -2322,11 +2476,34 @@ def render_decision_summary(summary, csv_path, bands):
 
 def generate_html_report(results_dir, dataset_name, output_html,
                          reference_path=None, pathway_dir=None,
-                         bands_path=None):
+                         bands_path=None, config=None):
+    """
+    config : dict or None
+        What run_BISTRO.nf resolved for the run: skip_hvg_bench,
+        skip_annotation and skip_pathway (True, False or None when not
+        passed) and the lists normalizations, hvg_fractions and
+        annotation_fractions (lists or None). None: infer the stages from
+        the files found.
+    """
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     sections = []
     out_dir = os.path.dirname(os.path.abspath(output_html))
     os.makedirs(out_dir, exist_ok=True)
+
+    # ==== Stages of this run: what was computed, what was skipped. The
+    #      sections and the decision blocks of a skipped stage are marked as
+    #      not computed and its files are not read; the result is written to
+    #      stages_computed.json beside the report at the end.
+    config = dict(config or {})
+    flags_given = any(config.get(k) is not None
+                      for k in ('skip_hvg_bench', 'skip_annotation', 'skip_pathway'))
+    stages = resolve_stages(results_dir, config, pathway_dir=pathway_dir or None)
+    skipped = {k: v['reason'] for k, v in stages.items() if v['skipped']}
+    section_status = {}
+    decision_status = {}
+    for key, stage in stages.items():
+        print(f"Stage {key}: {'computed' if stage['computed'] else 'not computed'}"
+              + (f" ({stage['reason']})" if stage['reason'] else ''))
 
     # ==== Decision summary: opens the report, written to decision_summary.csv
     #      beside it. Any failure here degrades to a message in the report;
@@ -2336,17 +2513,20 @@ def generate_html_report(results_dir, dataset_name, output_html,
         bands = load_bands(bands_path or None)
         summary = build_decision_summary(
             results_dir, reference_path=reference_path or None, bands=bands,
-            pathway_dir=pathway_dir or None, dataset_name=dataset_name)
+            pathway_dir=pathway_dir or None, dataset_name=dataset_name,
+            skipped=skipped)
         sections.append(render_decision_summary(summary, decision_csv, bands))
         summary['table'].to_csv(decision_csv, index=False)
         print(f"Decision summary saved: {decision_csv}")
         for block in summary['blocks']:
             print(f"  {block['name']}: {block['status']}")
+            decision_status[block['name']] = block['status']
     except Exception as exc:
         sections.append(
             f'<h2>Decision summary</h2>\n'
             f'<p style="color:#b42318">The decision summary could not be '
             f'generated: {type(exc).__name__}: {exc}</p>\n')
+        decision_status = {'error': f'{type(exc).__name__}: {exc}'}
 
     # ==== Section 0: Cell Overview ====
     cell_overview_file = find_file(results_dir, "*cell_overview*")
@@ -2411,6 +2591,11 @@ def generate_html_report(results_dir, dataset_name, output_html,
     tissue_ls = pd.read_csv(tissue_ls_file) if tissue_ls_file else None
 
     section_html = '<h2>1. FOV Batch Effect Evaluation</h2>\n'
+    if batch_summary is None:
+        section_html += _not_computed_notice(MISSING_INPUT['batch_effect'])
+        section_status[SECTION_NAMES[0]] = 'not computed: ' + MISSING_INPUT['batch_effect']
+    else:
+        section_status[SECTION_NAMES[0]] = 'computed'
 
     # 1a. FOV heatmap and tissue barplot side by side
     fig_fov = plot_fov_heatmap(fov_summary)
@@ -2481,6 +2666,11 @@ def generate_html_report(results_dir, dataset_name, output_html,
     pc1_corr = pd.read_csv(pc1_corr_file) if pc1_corr_file else None
 
     section_html = '<h2>2. Variance Stabilization Analysis</h2>\n'
+    if trans_summary is None:
+        section_html += _not_computed_notice(MISSING_INPUT['transformation'])
+        section_status[SECTION_NAMES[1]] = 'not computed: ' + MISSING_INPUT['transformation']
+    else:
+        section_status[SECTION_NAMES[1]] = 'computed'
 
     # Only binned_cv heatmap (removed slope, spearman, lowess_r2)
     if trans_summary is not None:
@@ -2500,13 +2690,20 @@ def generate_html_report(results_dir, dataset_name, output_html,
     sections.append(section_html)
 
     # ==== Section 3: HVG Benchmark ====
-    hvg_files = glob(os.path.join(results_dir, '**', '*.csv'), recursive=True)
-    hvg_files = [f for f in hvg_files if 'checkpoint' in f.lower() or 'benchmark' in f.lower()]
-
+    # Only the benchmark's own checkpoints are read (evaluation/hvg_benchmark/
+    # checkpoints/*.csv): the batch-effect and transformation steps write
+    # checkpoints of their own, which are not benchmark results. When the run
+    # skipped the benchmark, the section says so and reads nothing.
     section_html = '<h2>3. HVG Selection Benchmark</h2>\n'
+    hvg_stage = stages['hvg_benchmark']
 
     hvg_combined = None
-    if hvg_files:
+    if hvg_stage['skipped']:
+        section_html += _not_computed_notice(hvg_stage['reason'])
+        section_status[SECTION_NAMES[2]] = 'not computed: ' + hvg_stage['reason']
+    else:
+        hvg_files = sorted(glob(os.path.join(results_dir, 'hvg_benchmark',
+                                             'checkpoints', '*.csv')))
         hvg_dfs = []
         for f in hvg_files:
             try:
@@ -2517,6 +2714,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
             hvg_combined = pd.concat(hvg_dfs, ignore_index=True)
 
     if hvg_combined is not None and not hvg_combined.empty:
+        section_status[SECTION_NAMES[2]] = 'computed'
         # HVG vs random gene set comparison (Figure 4C style)
         fig = plot_hvg_vs_random(hvg_combined)
         if fig:
@@ -2541,16 +2739,21 @@ def generate_html_report(results_dir, dataset_name, output_html,
             section_html += '<h3>Results Summary</h3>\n'
             section_html += hvg_combined[cols_to_show].round(4).to_html(
                 index=False, classes='dataframe', border=0)
-    else:
+    elif not hvg_stage['skipped']:
         section_html += '<p>No HVG benchmark results found.</p>\n'
+        section_status[SECTION_NAMES[2]] = 'not computed: ' + MISSING_INPUT['hvg_benchmark']
 
     sections.append(section_html)
 
     # ==== Section 4: Annotation Agreement ====
-    ari_file = find_file(results_dir, "*pairwise_ari*")
+    ari_stage = stages['annotation_agreement']
+    ari_file = None if ari_stage['skipped'] else find_file(results_dir, "*pairwise_ari*")
 
     section_html = '<h2>4. Cell Type Annotation Agreement</h2>\n'
-    if ari_file:
+    if ari_stage['skipped']:
+        section_html += _not_computed_notice(ari_stage['reason'])
+        section_status[SECTION_NAMES[3]] = 'not computed: ' + ari_stage['reason']
+    elif ari_file:
         ari_df = pd.read_csv(ari_file, index_col=0)
         fig = plot_ari_heatmap(ari_df)
         if fig:
@@ -2558,10 +2761,39 @@ def generate_html_report(results_dir, dataset_name, output_html,
             section_html += f'<img src="data:image/png;base64,{b64}" />\n'
         section_html += '<h3>Pairwise ARI Matrix</h3>\n'
         section_html += ari_df.round(4).to_html(classes='dataframe', border=0)
+        section_status[SECTION_NAMES[3]] = 'computed'
     else:
         section_html += '<p>No annotation agreement results found.</p>\n'
+        section_status[SECTION_NAMES[3]] = 'not computed: ' + MISSING_INPUT['annotation_agreement']
 
     sections.append(section_html)
+
+    # ==== Stages of this run, in the header: what was computed and what the
+    #      configuration skipped, with the lists the workflow resolved ====
+    def _stage_cell(stage):
+        if stage['computed']:
+            return "<span style='color:#1a7f37;font-weight:600'>computed</span>"
+        return ("<span style='color:#b26a00;font-weight:600'>not computed</span>: "
+                f"{stage['reason']}")
+    stage_rows = ''.join(
+        f"<tr><td style='padding:3px 10px'>{s['label']}</td>"
+        f"<td style='padding:3px 10px'>{_stage_cell(s)}</td></tr>"
+        for s in stages.values())
+    config_bits = []
+    for key, label in (('normalizations', 'normalization layers'),
+                       ('hvg_fractions', 'HVG selection at the fractions'),
+                       ('annotation_fractions',
+                        'cell-type annotation and pathway analysis at the fractions')):
+        if config.get(key):
+            config_bits.append(f'{label}: {" ".join(config[key])}')
+    config_html = (
+        '<p class="meta"><b>Stages of this run</b>'
+        + (' (' + '; '.join(config_bits) + ')' if config_bits else '')
+        + ('. The stage flags were not passed by the workflow: the stages are '
+           'inferred from the files found' if not flags_given else '')
+        + '. Also written to <code>stages_computed.json</code> beside this report.</p>\n'
+        "<table style='border-collapse:collapse;font-size:12px;margin:4px 0'>"
+        f"{stage_rows}</table>\n")
 
     # ==== Assemble HTML ====
     html = f"""<!DOCTYPE html>
@@ -2634,6 +2866,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
         annotation consistency, to support choosing a pipeline for the
         dataset and the intended analysis.
     </p>
+    {config_html}
     <hr>
     {''.join(sections)}
     <hr>
@@ -2645,6 +2878,32 @@ def generate_html_report(results_dir, dataset_name, output_html,
     with open(output_html, 'w') as f:
         f.write(html)
     print(f"Report saved: {output_html}")
+
+    # ==== stages_computed.json beside the report: the configuration the
+    #      workflow passed, the stages, and the status of every section and
+    #      of every decision block (the same statuses the report shows) ====
+    stages_path = os.path.join(out_dir, 'stages_computed.json')
+    payload = {
+        'dataset': dataset_name,
+        'generated': timestamp,
+        'results_dir': os.path.abspath(results_dir),
+        'pathway_dir': resolve_pathway_dir(results_dir, pathway_dir or None),
+        'flags_from_workflow': flags_given,
+        'configuration': {
+            'skip_hvg_bench': config.get('skip_hvg_bench'),
+            'skip_annotation': config.get('skip_annotation'),
+            'skip_pathway': config.get('skip_pathway'),
+            'normalizations': config.get('normalizations'),
+            'hvg_fractions': config.get('hvg_fractions'),
+            'annotation_fractions': config.get('annotation_fractions'),
+        },
+        'stages': stages,
+        'report_sections': section_status,
+        'decision_summary': decision_status,
+    }
+    with open(stages_path, 'w') as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"Stages written: {stages_path}")
 
 
 # ============================================================================
@@ -2667,17 +2926,42 @@ def build_parser():
     p.add_argument("--bands", default="",
                    help="Supplementary Table 2 constants (default: decision_bands.json "
                         "beside this script)")
+    p.add_argument("--skip_hvg_bench", default="",
+                   help="'true' when the run skipped the HVG benchmark, 'false' when "
+                        "it ran it; empty: inferred from the files")
+    p.add_argument("--skip_annotation", default="",
+                   help="'true' when the run skipped the cell-type annotation (and "
+                        "with it the annotation agreement); empty: inferred")
+    p.add_argument("--skip_pathway", default="",
+                   help="'true' when the run skipped the pathway analysis; empty: inferred")
+    p.add_argument("--normalizations", default="",
+                   help="space-separated normalization layers the run computed "
+                        "(recorded in stages_computed.json and in the report header)")
+    p.add_argument("--hvg_fractions", default="",
+                   help="space-separated HVG fractions of the HVG selection (recorded)")
+    p.add_argument("--annotation_fractions", default="",
+                   help="space-separated HVG fractions at which the annotation and "
+                        "the pathway analysis ran (recorded)")
     return p
 
 def main():
     args = build_parser().parse_args()
+    config = {
+        'skip_hvg_bench': parse_flag(args.skip_hvg_bench),
+        'skip_annotation': parse_flag(args.skip_annotation),
+        'skip_pathway': parse_flag(args.skip_pathway),
+        'normalizations': parse_list(args.normalizations),
+        'hvg_fractions': parse_list(args.hvg_fractions),
+        'annotation_fractions': parse_list(args.annotation_fractions),
+    }
     generate_html_report(
         results_dir=args.results_dir,
         dataset_name=args.dataset_name,
         output_html=args.output_html,
         reference_path=args.reference,
         pathway_dir=args.pathway_dir,
-        bands_path=args.bands)
+        bands_path=args.bands,
+        config=config)
 
 if __name__ == "__main__":
     main()
