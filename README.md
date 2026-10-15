@@ -63,8 +63,8 @@ Which of them run is set by `params.normalizations` (default: all eleven;
 
 BISTRO ships two configurations as Nextflow profiles: `diagnose`, the
 lightweight diagnostic configuration recommended for a new dataset (no HVG
-benchmark, annotation at the working HVG threshold only), and `full`, the
-settings used throughout the manuscript. See
+benchmark, annotation only at the configured HVG threshold, `hvgThreshold`,
+0.75 by default), and `full`, the settings used throughout the manuscript. See
 [Configurations](#configurations-the-diagnose-and-full-profiles).
 
 All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
@@ -637,8 +637,8 @@ params {
 `hvg_fractions` drives the HVG selection (one table per layer and fraction)
 and the UpSet plot; `annotation_fractions` says at which of those fractions
 the cell-type annotation and the pathway analysis run. By default that is the
-working threshold alone, which is the only fraction the annotation agreement
-reads.
+configured HVG threshold alone (`hvgThreshold`, 0.75 by default), which is the
+only fraction the annotation agreement reads.
 
 ### Reference annotation for the HVG benchmark
 
@@ -669,7 +669,7 @@ ways out.
 
 | Profile | HVG benchmark | Annotation and pathway analysis | Use |
 |---|---|---|---|
-| `diagnose` | skipped (`skip_hvg_bench = true`) | at the working threshold only (`annotation_fractions = 'threshold'`, that is `hvgThreshold`) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
+| `diagnose` | skipped (`skip_hvg_bench = true`) | at the configured HVG threshold only (`annotation_fractions = 'threshold'`, that is `hvgThreshold`, 0.75 by default) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
 | `full` | run (`skip_hvg_bench = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the settings used throughout the manuscript |
 
 Both run every layer of `normalizations`, the batch-effect evaluation, the
@@ -682,8 +682,10 @@ nextflow run run_BISTRO.nf -c my_dataset.config -profile full
 ```
 
 Without `-profile` the workflow defaults apply: the benchmark runs and the
-annotation is computed at the working threshold and, because the benchmark This default is neither configuration: use -profile full to reproduce the manuscript and -profile diagnose for a new dataset.
-takes it as its reference labels, at `1.0`.
+annotation is computed at the configured HVG threshold (`hvgThreshold`, 0.75
+by default) and, because the benchmark takes it as its reference labels, at
+`1.0`. This default is neither configuration: use `-profile full` to reproduce
+the manuscript and `-profile diagnose` for a new dataset.
 
 Precedence: a profile is applied when `nextflow.config` is read, before the
 `-c` files, so a dataset config that sets `skip_hvg_bench` or

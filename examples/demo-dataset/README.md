@@ -233,7 +233,7 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 | Parameter | Demo | Manuscript |
 |---|---|---|
 | `hvg_fractions` | `0.25 1.0` | `0.1 0.25 0.5 0.75 1.0` |
-| `annotation_fractions` | `0.25 1.0`, set explicitly | the working threshold (`-profile diagnose`) or every fraction (`-profile full`) |
+| `annotation_fractions` | `0.25 1.0`, set explicitly | the configured HVG threshold (`hvgThreshold`, 0.75 by default) with `-profile diagnose`, every fraction with `-profile full` |
 | `hvg_n_bootstrap` | 10 | 100 |
 | `hvg_n_random_repeats` | 2 | 5 |
 | `n_boot_ci` | 20 | 200 |
