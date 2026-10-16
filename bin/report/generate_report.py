@@ -1096,7 +1096,7 @@ REFERENCE_COLUMNS = ['dataset', 'platform', 'layer', 'transformation',
                      'bistro_commit', 'cohort_date']
 SUMMARY_COLUMNS = ['block', 'quantity', 'dataset_value', 'benchmark_median',
                    'benchmark_min', 'benchmark_max', 'percentile_rank', 'band',
-                   'recommendation', 'reference_version']
+                   'evidence_class', 'recommendation', 'reference_version']
 RAW_LAYER = 'none'
 BLOCK_NAMES = [
     '1 FOV drift',
@@ -1106,6 +1106,22 @@ BLOCK_NAMES = [
     '5 HVG threshold',
     '6 Caveat',
 ]
+# The class of evidence each block provides, written next to its band in
+# decision_summary.csv (column evidence_class) and shown in the report.
+# 'statistical': a property of the data representation itself, before any
+# clustering or annotation (blocks 1 to 3). 'internal': the internal
+# consistency of a pipeline or the agreement between pipelines, measured
+# without any independent observation of the tissue (blocks 4 to 6). Neither
+# establishes biological correctness; external validity, agreement with an
+# independent observation of the same tissue, is not computed by BISTRO.
+EVIDENCE_CLASS = {
+    '1 FOV drift': 'statistical',
+    '2 Residual FOV effect by normalization': 'statistical',
+    '3 Variance stabilization': 'statistical',
+    '4 Normalization by goal': 'internal',
+    '5 HVG threshold': 'internal',
+    '6 Caveat': 'internal',
+}
 DATASET_COLOR = '#c0392b'
 BENCHMARK_COLOR = '#7f8c8d'
 
@@ -1708,16 +1724,16 @@ def _not_computed(block, reason, version):
     return [{'block': block, 'quantity': 'all', 'dataset_value': np.nan,
              'benchmark_median': np.nan, 'benchmark_min': np.nan,
              'benchmark_max': np.nan, 'percentile_rank': np.nan,
-             'band': 'not computed', 'recommendation': reason,
-             'reference_version': version}]
+             'band': 'not computed', 'evidence_class': EVIDENCE_CLASS[block],
+             'recommendation': reason, 'reference_version': version}]
 
 
 def _row(block, quantity, value, ref_values, band, recommendation, version):
     out = {'block': block, 'quantity': quantity,
            'dataset_value': np.nan if value is None else float(value)}
     out.update(_position(out['dataset_value'], ref_values))
-    out.update({'band': band, 'recommendation': recommendation,
-                'reference_version': version})
+    out.update({'band': band, 'evidence_class': EVIDENCE_CLASS[block],
+                'recommendation': recommendation, 'reference_version': version})
     return out
 
 
@@ -2424,15 +2440,18 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
 
 
 def render_decision_summary(summary, csv_path, bands):
-    """HTML of the decision summary section, with its figures inlined. The
-    fixed caveat sentence is part of block 6, computed or not."""
+    """HTML of the decision summary section, with its figures inlined. Each
+    block shows its evidence class (EVIDENCE_CLASS) in the status table and
+    in its heading. The fixed caveat sentence is part of block 6, computed or
+    not."""
     status_rows = ''.join(
         f"<tr><td style='padding:4px 12px'>{b['name']}</td>"
         f"<td style='padding:4px 12px'>"
         + (f"<span style='color:#1a7f37;font-weight:600'>{b['status']}</span>"
            if b['status'] == 'computed' else
            f"<span style='color:#b26a00;font-weight:600'>{b['status']}</span>")
-        + "</td></tr>" for b in summary['blocks'])
+        + f"</td><td style='padding:4px 12px'>{EVIDENCE_CLASS[b['name']]}</td></tr>"
+        for b in summary['blocks'])
     html = (
         '<h2>Decision summary</h2>\n'
         '<p style="font-size:13px;color:#444">The output of the decision layer: '
@@ -2440,8 +2459,15 @@ def render_decision_summary(summary, csv_path, bands):
         'manuscript applied to the diagnostics of this dataset, each positioned '
         'against the same quantity on the benchmark slides (grey). The '
         'percentile rank in the table is the share of benchmark slides whose '
-        'value lies below this dataset. The quantities measure internal '
-        'consistency and cross-pipeline agreement, not biological correctness. '
+        'value lies below this dataset. Each block is labelled with the class '
+        'of evidence it provides: <code>statistical</code>, a property of the '
+        'data representation itself, before any clustering or annotation '
+        '(blocks 1 to 3); or <code>internal</code>, the internal consistency of '
+        'a pipeline or the agreement between pipelines, measured without any '
+        'independent observation of the tissue (blocks 4 to 6). Neither '
+        'establishes biological correctness. External validity, agreement with '
+        'an independent observation of the same tissue such as H&amp;E '
+        'morphology or pathologist annotations, is not computed by BISTRO. '
         f'Benchmark reference: <code>{summary["reference_version"]}</code>. '
         f'Table: <code>{os.path.basename(csv_path)}</code> beside this report. '
         'Abbreviations: FOV (field of view), HVG (highly variable genes), LRT '
@@ -2457,10 +2483,12 @@ def render_decision_summary(summary, csv_path, bands):
                  + ' '.join(n + '.' for n in summary['notes']) + '</p>\n')
     html += ("<table style='border-collapse:collapse;font-size:13px;margin:8px 0'>"
              "<tr><th style='text-align:left;padding:4px 12px'>Block</th>"
-             "<th style='text-align:left;padding:4px 12px'>Status</th></tr>"
+             "<th style='text-align:left;padding:4px 12px'>Status</th>"
+             "<th style='text-align:left;padding:4px 12px'>Evidence</th></tr>"
              f"{status_rows}</table>\n")
     for b in summary['blocks']:
-        html += f'<h3>{b["name"]}</h3>\n'
+        html += (f'<h3>{b["name"]} <span style="font-weight:400;color:#666">'
+                 f'[{EVIDENCE_CLASS[b["name"]]}]</span></h3>\n')
         if b['status'] != 'computed':
             html += (f'<p style="color:#b26a00"><b>{b["status"]}.</b></p>\n')
         if b['figure'] is not None:

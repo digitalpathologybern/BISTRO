@@ -843,8 +843,8 @@ reported as not computed, with the reason, and that status agrees with
 `stages_computed.json`. The same rows are written to
 `decision_summary.csv` beside the report, with the columns `block`,
 `quantity`, `dataset_value`, `benchmark_median`, `benchmark_min`,
-`benchmark_max`, `percentile_rank`, `band`, `recommendation` and
-`reference_version`.
+`benchmark_max`, `percentile_rank`, `band`, `evidence_class`, `recommendation`
+and `reference_version`.
 
 The benchmark values come from `reference/benchmark_reference_<date>.csv`,
 built by the [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark) repository from the benchmark runs and shipped
@@ -852,8 +852,16 @@ here with a sidecar `.json` that records the pipeline commits, the cohort and
 the status of the table; the current table is provisional (20 of the 21
 benchmark slides). Set `params.benchmarkReference` in the config to use another
 table. The Supplementary Table 2 constants are in
-`bin/report/decision_bands.json`. The quantities measure internal consistency
-and cross-pipeline agreement, not biological correctness.
+`bin/report/decision_bands.json`. Each block carries the class of evidence it
+provides (column `evidence_class`): `statistical`, a property of the data
+representation itself, before any clustering or annotation (FOV drift,
+residual FOV effect, variance stabilization); `internal`, the internal
+consistency of a pipeline or the agreement between pipelines, measured without
+any independent observation of the tissue (normalization by goal, HVG
+threshold, annotation agreement). Neither establishes biological correctness.
+External validity, agreement with an independent observation of the same
+tissue such as H&E morphology or pathologist annotations, is not computed by
+BISTRO.
 
 ---
 

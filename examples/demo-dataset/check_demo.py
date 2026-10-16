@@ -377,6 +377,48 @@ def check_annotation_agreement(out_dir, rep):
         )
 
 
+def check_decision_summary(out_dir, rep):
+    """decision_summary.csv carries an evidence class next to the band of
+    every row, and it is the class of the row's block: statistical for
+    blocks 1 to 3 (a property of the data representation itself), internal
+    for blocks 4 to 6 (consistency within or between pipelines). Columns are
+    read by name, never by position."""
+    expected = {
+        "1 FOV drift": "statistical",
+        "2 Residual FOV effect by normalization": "statistical",
+        "3 Variance stabilization": "statistical",
+        "4 Normalization by goal": "internal",
+        "5 HVG threshold": "internal",
+        "6 Caveat": "internal",
+    }
+    name = "Decision summary carries the evidence class of every block"
+    path = os.path.join(out_dir, "decision_summary.csv")
+    if not os.path.exists(path):
+        rep.check(name, False, f"{path} not found")
+        return
+    df = pd.read_csv(path)
+    missing = [c for c in ("block", "band", "evidence_class")
+               if c not in df.columns]
+    if missing:
+        rep.check(name, False, f"columns missing: {', '.join(missing)}")
+        return
+    wrong = sorted({
+        f"{block}: {cls}"
+        for block, cls in zip(df["block"].astype(str),
+                              df["evidence_class"].astype(str))
+        if cls != expected.get(block)
+    })
+    absent = sorted(set(expected) - set(df["block"].astype(str)))
+    rep.check(
+        name,
+        len(df) > 0 and not wrong and not absent,
+        f"{len(df)} rows, {len(expected)} blocks; statistical for blocks 1 to 3, "
+        f"internal for blocks 4 to 6"
+        if not wrong and not absent else
+        "; ".join(wrong + [f"block missing: {b}" for b in absent]),
+    )
+
+
 def check_no_degenerate_outputs(out_dir, rep):
     """Guard against silently empty or all-NaN evaluation tables."""
     bad = []
@@ -446,6 +488,7 @@ def main():
     check_outputs_present(out_dir, rep)
     check_layers(out_dir, rep)
     check_no_degenerate_outputs(out_dir, rep)
+    check_decision_summary(out_dir, rep)
 
     print()
     print("-- Batch effect (Section 2.2) ----------------------------------")
