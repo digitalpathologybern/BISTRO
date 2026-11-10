@@ -545,7 +545,17 @@ Two accepted forms, selected by file extension:
 | Extension | Expected contents |
 |---|---|
 | `.RData` | an object named exactly **`profile_matrix`**, genes × cell types, mean expression on the linear scale |
-| `.rds` | a Seurat object with a `CellType` column; profiles are built with `AggregateExpression` |
+| `.rds` | a Seurat object with a `CellType` column; profiles are built with `AggregateExpression` as counts per 10,000 of the summed counts of each cell type |
+
+InSituType needs **linear-scale** profiles (mean counts, mean counts per
+10,000, background-subtracted mean counts): only the shape of a profile across
+the genes matters, and a log transform compresses it. `run_insitutype.R`
+checks the reference before annotating. It stops when the profiles hold NA,
+infinite or negative values, and when they look log-transformed: across cell
+types, a median skewness of the nonzero values below 12 together with a median
+ratio of the maximum to the 99th percentile below 8. With fewer than 8,000
+expressed genes the two statistics are not reliable, so a log-looking
+reference gives a warning instead of stopping the run.
 
 ### 3. Tissue annotation
 

@@ -10,7 +10,8 @@ library(data.table)
 average_expression_by_celltype <- function(seurat_object, prefix) { 
   # Calculate average expression for each cell type
   seu.aggregated <- AggregateExpression(seurat_object, return.seurat = TRUE, group.by = "CellType")
-  avg_expr_df <- GetAssayData(seu.aggregated, assay='RNA', layer='data')
+  # The 'data' layer is log1p(CP10k) of the summed counts; InSituType needs the linear scale
+  avg_expr_df <- expm1(as.matrix(GetAssayData(seu.aggregated, assay='RNA', layer='data')))
   
   # Convert to data.frame and set the gene names as rownames
   # avg_expr_df <- as.data.frame(avg_expr)
@@ -26,6 +27,47 @@ clean_gene_names <- function(names_vec) {
   return(gsub("[-_:/ ]", ".", names_vec))
 }
 
+check_reference_scale <- function(ref, label = "reference", min_genes = 8000) {
+  # InSituType requires linear-scale reference profiles; a log transform compresses their
+  # dynamic range. Both statistics are scale-free (unchanged by any multiplier or log base) and
+  # use only the nonzero values of each column. Calibrated on whole-transcriptome references
+  # (2026-10-09): log-scale ones gave a median skewness of 1.3 to 7.4 and a median max/q99 of
+  # 1.6 to 3.9; linear ones 16.5 to 110 and 12.0 to 102. Below min_genes expressed genes the
+  # thresholds are not reliable (linear 1k-panel profiles and the demo reference fall below
+  # them), so a log-looking result there only warns.
+  ref <- as.matrix(ref)
+  if (!all(is.finite(ref)) || any(ref < 0)) {
+    stop(sprintf("Reference %s contains NA, infinite or negative values: InSituType needs finite, non-negative, linear-scale profiles.", label))
+  }
+  stats <- apply(ref, 2, function(v) {
+    nz <- v[v > 0]
+    if (length(nz) < 3) return(c(skew = NA_real_, max_q99 = NA_real_))
+    c(skew = mean((nz - mean(nz))^3) / sd(nz)^3,
+      max_q99 = unname(max(nz) / quantile(nz, 0.99)))
+  })
+  med_skew <- median(stats["skew", ], na.rm = TRUE)
+  med_max_q99 <- median(stats["max_q99", ], na.rm = TRUE)
+  n_expr <- sum(rowSums(ref) > 0)
+  message(sprintf("Reference scale check (%s): %d expressed genes x %d types, median skewness %.1f, median max/q99 %.1f",
+                  label, n_expr, ncol(ref), med_skew, med_max_q99))
+  if (is.na(med_skew) || is.na(med_max_q99)) {
+    stop(sprintf("Reference %s: no cell type has 3 or more nonzero genes; the profiles are empty or malformed.", label))
+  }
+  if (med_skew < 12 && med_max_q99 < 8) {
+    if (n_expr < min_genes) {
+      warning(sprintf(paste("Reference %s may be log-transformed (median skewness %.1f < 12, median max/q99 %.1f < 8),",
+                            "but with %d expressed genes the check is not reliable (calibrated on %d or more).",
+                            "Make sure the profiles are linear."),
+                      label, med_skew, med_max_q99, n_expr, min_genes))
+    } else {
+      stop(sprintf(paste("Reference %s looks log-transformed (median skewness %.1f < 12, median max/q99 %.1f < 8).",
+                         "InSituType requires linear-scale profiles, such as mean counts or mean CP10k per cell type."),
+                   label, med_skew, med_max_q99))
+    }
+  }
+  invisible(stats)
+}
+
 # Read terminal parameters
 args <- commandArgs(trailingOnly = TRUE)
 reference_dataset_path <- args[1]
@@ -37,7 +79,7 @@ norm_matrices_path <- args[6:length(args)]
 
 # Load reference data
 # Check if the reference dataset is an RDS file or a RData object
-if (grepl(".rds", reference_dataset_path)) {
+if (grepl("\\.rds$", reference_dataset_path, ignore.case = TRUE)) {
   ref.expr <- readRDS(reference_dataset_path)
   # Prepare the dataset used for annotation
   ref.avg <- average_expression_by_celltype(ref.expr, "Reference_")
@@ -47,6 +89,7 @@ if (grepl(".rds", reference_dataset_path)) {
 }
 
 rownames(ref.avg) <- clean_gene_names(rownames(ref.avg))
+check_reference_scale(ref.avg, label = basename(reference_dataset_path))
 
 # Read data to be annotated
 # count.expr <- t(read.csv(count_matrix_path, row.names = 1))
