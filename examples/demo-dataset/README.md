@@ -214,14 +214,13 @@ nothing to find. The current value makes the systematic component dominant, so
 the demonstration holds across seeds rather than depending on a lucky one.
 
 **On the bootstrap CI.** `var_ci_lower` … `var_ci_upper` comes from
-`bootstrap_var_ci()`, which resamples cells *within* each FOV while holding the
-FOV set fixed. It is therefore a **conditional** interval: the uncertainty in
-τ² given these 16 FOVs. That is the right question for characterising a single
-slide, which is what BISTRO is for, but it is *not* a confidence interval for
-the population variance of the FOV offsets, because it carries no uncertainty
-about which 16 offsets were drawn. At k = 16 a population interval would span
-roughly ±70 %, while this one spans a few percent, so it will not generally
-cover the injected value. `check_demo.py` reports it without failing on it.
+`bootstrap_var_ci()` with the cluster scheme: the 16 FOVs are resampled with
+replacement, each draw relabelled as a FOV of its own, and the model is
+refitted. It is the interval of τ² as a variance component, so it carries the
+uncertainty about which 16 offsets were drawn. At k = 16 it spans roughly
+±70 % and is expected to cover the injected value most of the time.
+`check_demo.py` reports it without failing on it. The same draws give the
+interval of the FOV variance share (`icc_ci_lower` … `icc_ci_upper`).
 
 ---
 
