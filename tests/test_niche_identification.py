@@ -235,6 +235,17 @@ def test_end_to_end_resume_and_pairwise(tmp_path):
     assert (timing["step"] == "read_layer").sum() == 1          # the layer was not read again
     assert (timing["step"] == "leiden_lambda0.8_res0.8").sum() == 2
 
+    # seed replicates are added afterwards from the saved embeddings, without touching the labels
+    ni.main(_layer_args(tmp_path, "cp10k", out, extra=["--seed_replicates", "2"]))
+    pd.testing.assert_frame_equal(before, pd.read_csv(labels_file))
+    reps = pd.read_csv(out / "Demo_niche_seed_replicates_cp10k.csv")
+    assert len(reps) == 18 and set(reps["seed_replicate"]) == {1235, 1236}
+    assert reps["ari"].between(0, 1).all()
+    summary = pd.read_csv(out / "Demo_niche_summary_cp10k.csv")
+    assert (summary["n_seed_replicates"] == 2).all() and summary["ari_seed_replicate"].notna().all()
+    timing = pd.read_csv(out / "Demo_niche_timing_cp10k.csv")
+    assert (timing["step"] == "read_layer").sum() == 1
+
     # a checkpoint written with other parameters is refused
     with pytest.raises(SystemExit):
         ni.main(_layer_args(tmp_path, "cp10k", out, extra=["--k_geom", "10"]))

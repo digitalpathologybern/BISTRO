@@ -47,7 +47,11 @@ Diagnostics, per partition
   (iv)  For each region spanning at least two FOVs, the NMI between niche and
         FOV on its cells; summarized across regions weighted by cell number.
   The number of niches and the ARI between adjacent settings of the same layer
-  (the parameter-stability profile) are written beside them.
+  (the parameter-stability profile) are written beside them. With
+  --seed_replicates N, every setting is also clustered with N further Leiden
+  seeds on the same graph, and the ARI between each replicate and the main
+  partition is written: the reproducibility of the clustering step itself,
+  against which the ARI between layers is read.
 
 Diagnostics (i) and (iv) need region annotations that are not themselves
 computational (--regions_are_computational false and a --tissue_annotation).
@@ -62,6 +66,7 @@ Outputs (in --output_dir)
   {dataset}_niche_counts_{layer}_lambda{l}_res{r}.csv      n_kr (niches x regions)
   {dataset}_niche_fov_nmi_{layer}.csv                      NMI(niche, FOV) per region and setting
   {dataset}_niche_stability_{layer}.csv                    ARI between settings of the layer
+  {dataset}_niche_seed_replicates_{layer}.csv              ARI between Leiden seeds per setting
   {dataset}_niche_summary_{layer}.csv                      one row per setting
   {dataset}_niche_timing_{layer}.csv                       wall time and peak memory per step
   checkpoints/{layer}/                                     embeddings and per-setting records
@@ -660,9 +665,16 @@ def run_layer(args):
     def emb_path(lam):
         return os.path.join(ckpt, f"pca_lambda{fmt(lam)}.npy")
 
+    def replicate_path(lam, res, seed):
+        return os.path.join(ckpt, f"seedrep_{setting_tag(lam, res)}_seed{seed}.json")
+
     todo = [s for s in settings
             if not (os.path.exists(labels_path(args, *s)) and os.path.exists(record_path(*s)))]
-    log(f"{args.dataset_name} / {args.layer}: {len(settings)} settings, {len(todo)} to compute")
+    replicate_seeds = [args.seed + i for i in range(1, args.seed_replicates + 1)]
+    todo_rep = [(lam, res, seed) for lam, res in settings for seed in replicate_seeds
+                if not os.path.exists(replicate_path(lam, res, seed))]
+    log(f"{args.dataset_name} / {args.layer}: {len(settings)} settings, {len(todo)} to compute, "
+        f"{len(todo_rep)} seed replicates to compute")
 
     cells_file = os.path.join(ckpt, 'cell_ids.txt')
     info_file = os.path.join(ckpt, 'layer_info.json')
@@ -673,7 +685,7 @@ def run_layer(args):
         with open(info_file) as handle:
             info = json.load(handle)
 
-    need_lams = sorted({lam for lam, _ in todo})
+    need_lams = sorted({lam for lam, _ in todo} | {lam for lam, _, _ in todo_rep})
     missing_emb = [lam for lam in need_lams if not os.path.exists(emb_path(lam))]
     if missing_emb or cell_ids is None:
         with timer('read_layer'):
@@ -725,8 +737,14 @@ def run_layer(args):
         with timer(f'knn_lambda{fmt(lam)}'):
             graph = knn_graph(emb, args.k_leiden, workers=args.n_threads)
         del emb
-        for res in [r for l, r in todo if l == lam]:
+        for res in resolutions:
             tag = setting_tag(lam, res)
+            seeds = [seed for l, r, seed in todo_rep if l == lam and r == res]
+            if (lam, res) not in todo:
+                if seeds:
+                    main = pd.read_csv(labels_path(args, lam, res))['niche'].to_numpy()
+                    seed_replicates(graph, main, lam, res, seeds, args.seed, replicate_path, timer)
+                continue
             with timer(f'leiden_{tag}'):
                 niche = leiden_partition(graph, res, args.seed)
             record = {'lambda': lam, 'resolution': res, 'n_niches': int(niche.max() + 1)}
@@ -752,19 +770,57 @@ def run_layer(args):
             with open(tmp, 'w') as handle:
                 json.dump(record, handle)
             os.replace(tmp, record_path(lam, res))
+            if seeds:
+                seed_replicates(graph, niche, lam, res, seeds, args.seed, replicate_path, timer)
         del graph
 
     with timer('summary'):
-        write_layer_summary(args, settings, record_path, info, regions_note)
+        write_layer_summary(args, settings, record_path, info, regions_note, ckpt)
     timing = pd.read_json(timer.path, lines=True)
     atomic_write_csv(timing, os.path.join(
         args.output_dir, f"{args.dataset_name}_niche_timing_{args.layer}.csv"), index=False)
     log(f"done: {args.dataset_name} / {args.layer}, peak RSS {peak_rss_gb():.2f} GB")
 
 
-def write_layer_summary(args, settings, record_path, info, regions_note):
+def seed_replicates(graph, main, lam, res, seeds, main_seed, replicate_path, timer):
+    """Cluster the same graph with further Leiden seeds; ARI of each with the main partition."""
+    from sklearn.metrics import adjusted_rand_score
+
+    for seed in seeds:
+        with timer(f"seedrep_{setting_tag(lam, res)}_seed{seed}"):
+            replicate = leiden_partition(graph, res, seed)
+            record = {'lambda': lam, 'resolution': res, 'seed_main': main_seed, 'seed_replicate': seed,
+                      'n_niches_main': int(main.max() + 1),
+                      'n_niches_replicate': int(replicate.max() + 1),
+                      'ari': float(adjusted_rand_score(main, replicate))}
+        tmp = f"{replicate_path(lam, res, seed)}.tmp{os.getpid()}"
+        with open(tmp, 'w') as handle:
+            json.dump(record, handle)
+        os.replace(tmp, replicate_path(lam, res, seed))
+
+
+def write_layer_summary(args, settings, record_path, info, regions_note, ckpt):
     """The summary table, the per-region FOV table and the parameter-stability profile."""
     from sklearn.metrics import adjusted_rand_score
+
+    replicates = []
+    for path in sorted(glob(os.path.join(ckpt, 'seedrep_*.json'))):
+        with open(path) as handle:
+            replicates.append(json.load(handle))
+    replicates = pd.DataFrame(replicates)
+    if len(replicates):
+        replicates.insert(0, 'layer', args.layer)
+        replicates.insert(0, 'dataset', args.dataset_name)
+        atomic_write_csv(replicates.sort_values(['lambda', 'resolution', 'seed_replicate']),
+                         os.path.join(args.output_dir,
+                                      f"{args.dataset_name}_niche_seed_replicates_{args.layer}.csv"),
+                         index=False)
+
+    def replicate_ari(lam, res):
+        if not len(replicates):
+            return np.nan, 0
+        hit = replicates[(replicates['lambda'] == lam) & (replicates['resolution'] == res)]
+        return (float(hit['ari'].mean()), int(len(hit))) if len(hit) else (np.nan, 0)
 
     labels = {s: pd.read_csv(labels_path(args, *s), dtype={'cell_ID': str})['niche'].to_numpy()
               for s in settings}
@@ -815,6 +871,8 @@ def write_layer_summary(args, settings, record_path, info, regions_note):
             'n_niches_labelled': record.get('n_niches_labelled', np.nan),
             'ari_next_resolution': adjacent('adjacent_resolution', lam, res),
             'ari_next_lambda': adjacent('adjacent_lambda', lam, res),
+            'ari_seed_replicate': replicate_ari(lam, res)[0],
+            'n_seed_replicates': replicate_ari(lam, res)[1],
             'nan_replaced': info.get('nan_replaced'),
             'k_geom': args.k_geom, 'max_m': args.max_m, 'n_pcs': args.n_pcs,
             'k_leiden': args.k_leiden, 'seed': args.seed, 'engine': args.engine,
@@ -934,6 +992,9 @@ def build_parser():
     parser.add_argument('--nonspatial_baseline', type=str2bool, default=False,
                         help='also cluster the own expression alone (lambda 0)')
     parser.add_argument('--seed', type=int, default=1234)
+    parser.add_argument('--seed_replicates', type=int, default=0,
+                        help='further Leiden seeds (seed + 1, ...) per setting on the same graph; '
+                             'the ARI of each with the main partition is written')
     parser.add_argument('--engine', choices=['lean', 'pybanksy'], default='lean')
     parser.add_argument('--n_threads', type=int,
                         default=int(os.environ.get('SLURM_CPUS_PER_TASK', '1') or 1))
