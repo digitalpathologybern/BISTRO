@@ -69,6 +69,20 @@ def test_read_layer_keeps_the_hvg_columns(tmp_path):
     assert n_nan == 1 and X[0, 2] == 0.0
     np.testing.assert_allclose(X[:, 1], np.arange(7.0) * 2)
 
+    # the layout R writes with row names: a header one field shorter than the rows
+    lines = path.read_text().splitlines()
+    short = tmp_path / "x_counts_scTransform.csv"
+    short.write_text("\n".join([lines[0].split(",", 1)[1]] + lines[1:]) + "\n")
+    ids2, genes2, X2, _ = ni.read_layer(str(short), hvg, chunksize=3)
+    assert list(ids2) == cells and genes2 == genes
+    np.testing.assert_array_equal(X2, X)
+    # an unlabelled cell-ID column
+    blank = tmp_path / "x_counts_none.csv"
+    blank.write_text("\n".join(["," + lines[0].split(",", 1)[1]] + lines[1:]) + "\n")
+    ids3, _, X3, _ = ni.read_layer(str(blank), hvg, chunksize=3)
+    assert list(ids3) == cells
+    np.testing.assert_array_equal(X3, X)
+
 
 def test_blocks_equal_the_pybanksy_matrix():
     """The lean blocks, scaled, are the matrix of pybanksy's generate_banksy_matrix."""

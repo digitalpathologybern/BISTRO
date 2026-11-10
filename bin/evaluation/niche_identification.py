@@ -91,6 +91,7 @@ Usage
 """
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -173,9 +174,23 @@ def read_layer(norm_csv, hvg_genes, chunksize=20000):
     Returns (cell_ids, gene_names, X, n_nan). NaN values are replaced by 0, as
     hvg_benchmark.compute_pca does; an infinite value is an error.
     """
-    header = pd.read_csv(norm_csv, nrows=0)
-    index_col = header.columns[0]
-    keep = [c for c in header.columns[1:] if normalize_gene_name(str(c)) in hvg_genes]
+    # The layers come in two layouts: a header with a label for the cell-ID
+    # column (possibly empty), or, as R writes row names, a header one field
+    # shorter than the rows (the scTransform layer).
+    with open(norm_csv, newline='') as handle:
+        rows = csv.reader(handle)
+        header = next(rows)
+        first = next(rows)
+    index_col = '__cell_ID__'
+    if len(first) == len(header) + 1:
+        genes = header
+    elif len(first) == len(header):
+        genes = header[1:]
+    else:
+        raise ValueError(f"{norm_csv}: {len(header)} header fields, {len(first)} fields in the first row")
+    if len(set(genes)) != len(genes):
+        raise ValueError(f"duplicated gene names in the header of {norm_csv}")
+    keep = [c for c in genes if normalize_gene_name(str(c)) in hvg_genes]
     if len(keep) != len(hvg_genes):
         found = {normalize_gene_name(str(c)) for c in keep}
         missing = sorted(hvg_genes - found)
@@ -184,8 +199,8 @@ def read_layer(norm_csv, hvg_genes, chunksize=20000):
     dtypes = {c: np.float32 for c in keep}
     dtypes[index_col] = str
     ids, parts, n_nan = [], [], 0
-    reader = pd.read_csv(norm_csv, usecols=[index_col] + keep, dtype=dtypes,
-                         chunksize=chunksize)
+    reader = pd.read_csv(norm_csv, header=None, skiprows=1, names=[index_col] + genes,
+                         usecols=[index_col] + keep, dtype=dtypes, chunksize=chunksize)
     for chunk in reader:
         ids.append(chunk[index_col].to_numpy())
         values = chunk[keep].to_numpy(dtype=np.float32)
