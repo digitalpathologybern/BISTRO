@@ -647,6 +647,9 @@ params {
     skip_pathway    = false
     // skip_hvg_bench = false      // set by the profiles (diagnose: true,
                                    // full: false); a value here overrides them
+    // skip_batch_effect = true    // leave out the batch-effect evaluation, for
+                                   // a run whose batch-effect analysis is
+                                   // computed afterwards as a pass of its own
     restore_published = true       // skip a step if its outputs already exist
 }
 ```
@@ -873,11 +876,13 @@ sub-directory names declared in the config:
 ```
 
 The report and the decision summary are written for every configuration,
-including runs with `skip_annotation = true` or `skip_hvg_bench = true`. A
-section whose stage the run skipped is marked as not computed, with the
-reason; `stages_computed.json` records the configuration the workflow
-resolved (skip flags, normalization layers, HVG and annotation fractions), the
-status of every stage, of every report section and of every decision block.
+including runs with `skip_annotation = true`, `skip_hvg_bench = true` or
+`skip_batch_effect = true`. A section whose stage the run skipped is marked as
+not computed, with the reason, and no file of that stage is read, even when an
+earlier configuration left some in the run folder; `stages_computed.json`
+records the configuration the workflow resolved (skip flags, normalization
+layers, HVG and annotation fractions), the status of every stage, of every
+report section and of every decision block.
 
 ### Decision summary
 

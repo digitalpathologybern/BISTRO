@@ -854,6 +854,7 @@ process generate_report {
     val skipHvgBench
     val skipAnnotation
     val skipPathway
+    val skipBatchEffect
     val normalizations
     val hvgFractions
     val annotationFractions
@@ -882,6 +883,7 @@ process generate_report {
         --skip_hvg_bench $skipHvgBench \\
         --skip_annotation $skipAnnotation \\
         --skip_pathway $skipPathway \\
+        --skip_batch_effect $skipBatchEffect \\
         --normalizations "$normalizations" \\
         --hvg_fractions "$hvgFractions" \\
         --annotation_fractions "$annotationFractions" \\
@@ -950,6 +952,12 @@ params.allow_no_background = params.containsKey('allow_no_background') ? params.
 params.skip_annotation = params.containsKey('skip_annotation') ? params.skip_annotation : false
 params.skip_pathway    = params.containsKey('skip_pathway')    ? params.skip_pathway    : false
 params.skip_hvg_bench  = params.containsKey('skip_hvg_bench')  ? params.skip_hvg_bench  : false
+// The batch-effect evaluation can be left out, for a run whose batch-effect
+// analysis is computed afterwards as a pass of its own on the published
+// normalization layers. The report then marks that stage, its section and
+// the decision blocks that depend on it as skipped by configuration, and
+// reads no batch-effect file an earlier configuration left in the run folder.
+params.skip_batch_effect = params.containsKey('skip_batch_effect') ? params.skip_batch_effect : false
 
 workflow {
 
@@ -979,9 +987,10 @@ workflow {
     hvgThreshold        = params.hvgThreshold ?: '0.75'
 
     // ---- Toggle flags ----
-    skip_annotation = params.skip_annotation ?: false
-    skip_pathway    = params.skip_pathway ?: false
+    skip_annotation   = params.skip_annotation ?: false
+    skip_pathway      = params.skip_pathway ?: false
     skip_hvg_bench    = params.skip_hvg_bench ?: false
+    skip_batch_effect = params.skip_batch_effect ?: false
 
     // ---- Reference annotation for the HVG benchmark (Phase 4b) ----
     // hvg_benchmark needs a set of reference cell-type labels. By default these
@@ -1238,18 +1247,25 @@ workflow {
     // ========================================================================
     // STEP 10: FOV Batch Effect Evaluation
     // ========================================================================
-    (batchSummary, batchIntercepts, batchModels, batchFovSummary, batchTissueLs, batchDriftComp, batchDriftInt, batchDriftCenters, batchCellOverview) = batch_effect_evaluation(
-        zarrFile,
-        nextflowOutputPath,
-        technology,
-        tissueAnnotation,
-        outputEval + '/batch_effect',
-        datasetName,
-        metadataMatrix,
-        heAlignmentPath,
-        pixelSize,
-        allNormCollected
-    )
+    // Default: empty channel when the batch-effect stage is skipped, so
+    // generate_report still has something to consume for its `_batchDone` input.
+    batchDone = Channel.empty().collect()
+
+    if (!skip_batch_effect) {
+        (batchSummary, batchIntercepts, batchModels, batchFovSummary, batchTissueLs, batchDriftComp, batchDriftInt, batchDriftCenters, batchCellOverview) = batch_effect_evaluation(
+            zarrFile,
+            nextflowOutputPath,
+            technology,
+            tissueAnnotation,
+            outputEval + '/batch_effect',
+            datasetName,
+            metadataMatrix,
+            heAlignmentPath,
+            pixelSize,
+            allNormCollected
+        )
+        batchDone = batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).collect()
+    }
 
     // ========================================================================
     // STEP 11: Transformation / Variance Stabilization Analysis
@@ -1332,10 +1348,11 @@ workflow {
         skip_hvg_bench ? 'true' : 'false',
         skip_annotation ? 'true' : 'false',
         skip_pathway ? 'true' : 'false',
+        skip_batch_effect ? 'true' : 'false',
         norms.join(' '),
         hvgFracKeys.join(' '),
         annoFracs.join(' '),
-        batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).collect(),
+        batchDone.ifEmpty([]),
         transSummary.mix(transPC1).collect(),
         hvgBenchCollected.ifEmpty([]),
         ariCollected.ifEmpty([]),

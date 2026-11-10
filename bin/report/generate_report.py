@@ -15,7 +15,8 @@ Usage
         --output_html /path/to/BISTRO_report.html \\
         [--pathway_dir /path/to/pathway/] [--reference benchmark_reference.csv] \\
         [--skip_hvg_bench true|false] [--skip_annotation true|false] \\
-        [--skip_pathway true|false] [--normalizations "none cpm ..."] \\
+        [--skip_pathway true|false] [--skip_batch_effect true|false] \\
+        [--normalizations "none cpm ..."] \\
         [--hvg_fractions "0.1 0.25 0.5 0.75 1.0"] [--annotation_fractions "0.75 1.0"]
 
 The skip flags and the lists are what run_BISTRO.nf resolved for the run. From
@@ -1193,7 +1194,7 @@ def resolve_pathway_dir(results_dir, pathway_dir=None):
 # the decision summary and the JSON always give the same reason.
 
 STAGES = [
-    ('batch_effect', 'FOV batch-effect evaluation', None),
+    ('batch_effect', 'FOV batch-effect evaluation', 'skip_batch_effect'),
     ('transformation', 'Variance stabilization analysis', None),
     ('hvg_benchmark', 'HVG selection benchmark', 'skip_hvg_bench'),
     ('annotation', 'Cell-type annotation (InSituType)', 'skip_annotation'),
@@ -1252,9 +1253,9 @@ def resolve_stages(results_dir, config=None, pathway_dir=None):
     Which stage of the run was computed, which was skipped by configuration
     and which left no files.
 
-    config maps skip_hvg_bench, skip_annotation and skip_pathway to True,
-    False or None (None: the flag was not passed and the stage is inferred
-    from its files). Returns {stage: {'label', 'skipped', 'computed',
+    config maps skip_hvg_bench, skip_annotation, skip_pathway and
+    skip_batch_effect to True, False or None (None: the flag was not passed
+    and the stage is inferred from its files). Returns {stage: {'label', 'skipped', 'computed',
     'reason', 'source'}} in the order of STAGES.
     """
     config = config or {}
@@ -1359,7 +1360,7 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
                                        per layer: mean pairwise ARI against
                                        the other methods
 
-    skipped maps an input group ('hvg_benchmark', 'pathway',
+    skipped maps an input group ('batch_effect', 'hvg_benchmark', 'pathway',
     'annotation_agreement') to the reason the run skipped it; such a group is
     reported as not found with that reason and its files are not read.
 
@@ -1383,13 +1384,19 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
             'ci_upper': np.nan if ci_upper is None else float(ci_upper)})
 
     # ---- batch effect -------------------------------------------------------
-    summary_path = _find_input(results_dir, 'batch_effect',
-                               '*_batch_effect_summary.csv')
-    intercepts_path = _find_input(results_dir, 'batch_effect',
-                                  '*_random_intercepts.csv')
-    fov_summary_path = _find_input(results_dir, 'batch_effect',
-                                   '*_fov_summary.csv')
-    if summary_path is None:
+    if 'batch_effect' in skipped:
+        summary_path = intercepts_path = fov_summary_path = None
+    else:
+        summary_path = _find_input(results_dir, 'batch_effect',
+                                   '*_batch_effect_summary.csv')
+        intercepts_path = _find_input(results_dir, 'batch_effect',
+                                      '*_random_intercepts.csv')
+        fov_summary_path = _find_input(results_dir, 'batch_effect',
+                                       '*_fov_summary.csv')
+    if 'batch_effect' in skipped:
+        inputs['batch_effect'] = {
+            'found': False, 'path': None, 'reason': skipped['batch_effect']}
+    elif summary_path is None:
         inputs['batch_effect'] = {
             'found': False, 'path': None,
             'reason': MISSING_INPUT['batch_effect']}
@@ -2508,8 +2515,8 @@ def generate_html_report(results_dir, dataset_name, output_html,
     """
     config : dict or None
         What run_BISTRO.nf resolved for the run: skip_hvg_bench,
-        skip_annotation and skip_pathway (True, False or None when not
-        passed) and the lists normalizations, hvg_fractions and
+        skip_annotation, skip_pathway and skip_batch_effect (True, False or
+        None when not passed) and the lists normalizations, hvg_fractions and
         annotation_fractions (lists or None). None: infer the stages from
         the files found.
     """
@@ -2524,7 +2531,8 @@ def generate_html_report(results_dir, dataset_name, output_html,
     #      stages_computed.json beside the report at the end.
     config = dict(config or {})
     flags_given = any(config.get(k) is not None
-                      for k in ('skip_hvg_bench', 'skip_annotation', 'skip_pathway'))
+                      for k in ('skip_hvg_bench', 'skip_annotation', 'skip_pathway',
+                                'skip_batch_effect'))
     stages = resolve_stages(results_dir, config, pathway_dir=pathway_dir or None)
     skipped = {k: v['reason'] for k, v in stages.items() if v['skipped']}
     section_status = {}
@@ -2557,7 +2565,15 @@ def generate_html_report(results_dir, dataset_name, output_html,
         decision_status = {'error': f'{type(exc).__name__}: {exc}'}
 
     # ==== Section 0: Cell Overview ====
-    cell_overview_file = find_file(results_dir, "*cell_overview*")
+    # The cell overview and every table of section 1 are written by the
+    # batch-effect stage. When the run skipped that stage, none of them is
+    # read and section 1 says so.
+    batch_stage = stages['batch_effect']
+
+    def find_batch_file(pattern):
+        return None if batch_stage['skipped'] else find_file(results_dir, pattern)
+
+    cell_overview_file = find_batch_file("*cell_overview*")
     if cell_overview_file:
         cell_overview = pd.read_csv(cell_overview_file)
         fig = plot_cell_overview(cell_overview)
@@ -2594,10 +2610,10 @@ def generate_html_report(results_dir, dataset_name, output_html,
             )
 
     # ==== Section 1: Batch Effect ====
-    batch_summary_file = find_file(results_dir, "*batch_effect_summary*")
-    intercepts_file = find_file(results_dir, "*random_intercepts*")
-    fov_summary_file = find_file(results_dir, "*fov_summary*")
-    tissue_ls_file = find_file(results_dir, "*tissue_ls*")
+    batch_summary_file = find_batch_file("*batch_effect_summary*")
+    intercepts_file = find_batch_file("*random_intercepts*")
+    fov_summary_file = find_batch_file("*fov_summary*")
+    tissue_ls_file = find_batch_file("*tissue_ls*")
 
     batch_summary = pd.read_csv(batch_summary_file) if batch_summary_file else None
     
@@ -2619,7 +2635,10 @@ def generate_html_report(results_dir, dataset_name, output_html,
     tissue_ls = pd.read_csv(tissue_ls_file) if tissue_ls_file else None
 
     section_html = '<h2>1. FOV Batch Effect Evaluation</h2>\n'
-    if batch_summary is None:
+    if batch_stage['skipped']:
+        section_html += _not_computed_notice(batch_stage['reason'])
+        section_status[SECTION_NAMES[0]] = 'not computed: ' + batch_stage['reason']
+    elif batch_summary is None:
         section_html += _not_computed_notice(MISSING_INPUT['batch_effect'])
         section_status[SECTION_NAMES[0]] = 'not computed: ' + MISSING_INPUT['batch_effect']
     else:
@@ -2651,10 +2670,10 @@ def generate_html_report(results_dir, dataset_name, output_html,
             index=False, classes='dataframe', border=0)
 
     # 1c. Drift analysis
-    drift_comp_file = find_file(results_dir, "*drift_comparison*")
-    drift_intercepts_file = find_file(results_dir, "*drift_intercepts*")
-    fov_centers_row_file = find_file(results_dir, "*fov_centers_row*")
-    fov_centers_col_file = find_file(results_dir, "*fov_centers_col*")
+    drift_comp_file = find_batch_file("*drift_comparison*")
+    drift_intercepts_file = find_batch_file("*drift_intercepts*")
+    fov_centers_row_file = find_batch_file("*fov_centers_row*")
+    fov_centers_col_file = find_batch_file("*fov_centers_col*")
 
     if drift_comp_file and drift_intercepts_file:
         # Rasterized platform: merged 2x3 figure (schematic | drift | SD per direction)
@@ -2921,6 +2940,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
             'skip_hvg_bench': config.get('skip_hvg_bench'),
             'skip_annotation': config.get('skip_annotation'),
             'skip_pathway': config.get('skip_pathway'),
+            'skip_batch_effect': config.get('skip_batch_effect'),
             'normalizations': config.get('normalizations'),
             'hvg_fractions': config.get('hvg_fractions'),
             'annotation_fractions': config.get('annotation_fractions'),
@@ -2962,6 +2982,10 @@ def build_parser():
                         "with it the annotation agreement); empty: inferred")
     p.add_argument("--skip_pathway", default="",
                    help="'true' when the run skipped the pathway analysis; empty: inferred")
+    p.add_argument("--skip_batch_effect", default="",
+                   help="'true' when the run skipped the batch-effect evaluation (its "
+                        "section, the spatial overview, the pipeline diagnostics and "
+                        "decision blocks 1 and 2); empty: inferred")
     p.add_argument("--normalizations", default="",
                    help="space-separated normalization layers the run computed "
                         "(recorded in stages_computed.json and in the report header)")
@@ -2978,6 +3002,7 @@ def main():
         'skip_hvg_bench': parse_flag(args.skip_hvg_bench),
         'skip_annotation': parse_flag(args.skip_annotation),
         'skip_pathway': parse_flag(args.skip_pathway),
+        'skip_batch_effect': parse_flag(args.skip_batch_effect),
         'normalizations': parse_list(args.normalizations),
         'hvg_fractions': parse_list(args.hvg_fractions),
         'annotation_fractions': parse_list(args.annotation_fractions),

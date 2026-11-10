@@ -19,6 +19,11 @@ Exit code is 0 if every [CHECK] passes, 1 otherwise.
 Usage
 -----
     python check_demo.py --demo_dir . --output_dir demo_output
+
+A run launched with skip_batch_effect = true is verified with
+--skip_batch_effect: the batch-effect outputs must then be absent, the report
+must record the stage as skipped by configuration, and the checks against the
+injected batch effect are reported as skipped.
 """
 
 import argparse
@@ -89,7 +94,7 @@ def _find(pattern):
 # Individual checks
 # ============================================================================
 
-def check_outputs_present(out_dir, rep):
+def check_outputs_present(out_dir, rep, skip_batch_effect=False):
     """Every stage should have produced its headline artifact."""
     expected = {
         "normalization matrices": f"{out_dir}/norm/*_counts_*.csv",
@@ -105,11 +110,58 @@ def check_outputs_present(out_dir, rep):
             f"{out_dir}/evaluation/annotation_agreement/*_pairwise_ari_*.csv",
         "HTML report": f"{out_dir}/BISTRO_report.html",
     }
+    if skip_batch_effect:
+        del expected["batch effect summary"]
     missing = [name for name, pat in expected.items() if not glob.glob(pat)]
     rep.check(
         "All pipeline stages produced output",
         not missing,
         "all present" if not missing else f"missing: {', '.join(missing)}",
+    )
+
+
+def check_batch_effect_skipped(out_dir, rep):
+    """A run with skip_batch_effect = true writes no batch-effect output, and
+    its report says so: the stage, section 1 and decision blocks 1 and 2 carry
+    the reason 'skipped by configuration (skip_batch_effect = true)'."""
+    name = "Batch-effect stage skipped as configured"
+    reason = "skipped by configuration (skip_batch_effect = true)"
+    left = sorted(
+        os.path.relpath(p, out_dir)
+        for p in glob.glob(f"{out_dir}/evaluation/batch_effect/**", recursive=True)
+        if os.path.isfile(p))
+    if left:
+        rep.check(name, False,
+                  f"{len(left)} files under evaluation/batch_effect, "
+                  f"for example {left[0]}")
+        return
+    path = os.path.join(out_dir, "stages_computed.json")
+    if not os.path.exists(path):
+        rep.check(name, False, f"{path} not found")
+        return
+    with open(path) as fh:
+        stages = json.load(fh)
+    problems = []
+    if stages.get("configuration", {}).get("skip_batch_effect") is not True:
+        problems.append("configuration.skip_batch_effect is not true")
+    stage = stages.get("stages", {}).get("batch_effect", {})
+    if not (stage.get("skipped") is True and stage.get("computed") is False
+            and stage.get("reason") == reason):
+        problems.append(f"stage batch_effect: {stage}")
+    section = stages.get("report_sections", {}).get(
+        "1. FOV Batch Effect Evaluation", "")
+    if section != f"not computed: {reason}":
+        problems.append(f"report section 1: {section!r}")
+    blocks = stages.get("decision_summary", {})
+    for block in ("1 FOV drift", "2 Residual FOV effect by normalization"):
+        if blocks.get(block) != f"not computed: {reason}":
+            problems.append(f"decision block {block}: {blocks.get(block)!r}")
+    rep.check(
+        name,
+        not problems,
+        "no file under evaluation/batch_effect; the stage, report section 1 and "
+        "decision blocks 1 and 2 are recorded as skipped by configuration"
+        if not problems else "; ".join(problems),
     )
 
 
@@ -456,6 +508,10 @@ def main():
     p.add_argument("--output_dir", default=None,
                    help="Pipeline output directory "
                         "(default: <demo_dir>/demo_output)")
+    p.add_argument("--skip_batch_effect", action="store_true",
+                   help="The run was launched with skip_batch_effect = true: "
+                        "its batch-effect outputs must be absent and the "
+                        "report must record the stage as skipped")
     args = p.parse_args()
 
     out_dir = args.output_dir or os.path.join(args.demo_dir, "demo_output")
@@ -485,14 +541,19 @@ def main():
     rep = Report()
 
     print("-- Structural --------------------------------------------------")
-    check_outputs_present(out_dir, rep)
+    check_outputs_present(out_dir, rep, args.skip_batch_effect)
     check_layers(out_dir, rep)
     check_no_degenerate_outputs(out_dir, rep)
     check_decision_summary(out_dir, rep)
 
     print()
     print("-- Batch effect (Section 2.2) ----------------------------------")
-    check_batch_effect(out_dir, gt, rep)
+    if args.skip_batch_effect:
+        check_batch_effect_skipped(out_dir, rep)
+        rep.skip("Batch effect",
+                 "the run skipped the stage (skip_batch_effect = true)")
+    else:
+        check_batch_effect(out_dir, gt, rep)
 
     print()
     print("-- Transformation (Section 2.3) --------------------------------")

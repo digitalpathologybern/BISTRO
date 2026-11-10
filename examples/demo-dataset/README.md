@@ -75,7 +75,11 @@ kinds of result:
 * `[INFO]` is a magnitude whose expected range has to be established from a
   reference run. Reported, never failed on.
 
-The checks are described in the table below.
+The checks are described in the table below. A run launched with
+`skip_batch_effect = true` is verified with `check_demo.py --skip_batch_effect`:
+the batch-effect outputs must then be absent, the report must record the stage
+as skipped by configuration, and the checks against the injected batch effect
+are reported as skipped.
 
 ### Reference run
 
