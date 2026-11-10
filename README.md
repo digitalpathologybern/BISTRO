@@ -409,22 +409,27 @@ Results land in `examples/demo-dataset/demo_output/`:
 | `evaluation/annotation_agreement/` | pairwise ARI between normalizations |
 
 The verification step prints a pass/fail line per check and ends with a
-summary. A correct run reports **13 passed, 0 failed**:
+summary. A correct run reports **20 passed, 0 failed**:
 
 ```
   [CHECK] PASS  All 11 normalization layers produced
+  [CHECK] PASS  Constant-sum layers (cp100, cp10k, cpm) are not fitted
+  [CHECK] PASS  scTransform is modelled on its per-cell mean residual
+            response_class pearson_residual, response_scale residual_mean, FOV variance share 0.0057
+  [CHECK] PASS  BIC of the linear model counts the residual variance
+            bic_no_fov minus the plain OLS BIC = 7.600902, log(n_cells) = 7.600902
   [CHECK] PASS  FOV batch effect is detected (LRT)
             lrt_pvalue = 0.000e+00 (injected var(u_fov) = 0.04580)
   [CHECK] PASS  tau^2 is within the sampling band implied by the FOV count
             REML 0.04084 vs injected 0.04580 (ratio 0.89)
   [CHECK] PASS  Acquisition drift recovered with the injected sign
-            realised slope -0.02331/FOV, recovered -0.02190
+            realised slope -0.02331/FOV, recovered -0.02129
   [CHECK] PASS  HVG selection is enriched for the planted markers
             26/40 markers in the top 0.25 (50 genes); p = 1.166e-09
   [CHECK] PASS  Annotation recovers the simulated cell types
             ARI = 1.000 over 2000 cells
   ...
-  13 passed, 0 failed, 2 informational, 0 skipped
+  20 passed, 0 failed, 2 informational, 0 skipped
 ```
 
 Exact numbers shift slightly with BLAS threading and package versions; the
