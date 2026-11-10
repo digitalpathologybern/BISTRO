@@ -1309,23 +1309,26 @@ def run_batch_effect_pipeline(
         if (os.path.exists(ckpt_summary)
                 and os.path.exists(ckpt_re)
                 and os.path.exists(ckpt_model)):
+            ckpt_version = None
             try:
                 ckpt_row = pd.read_csv(
-                    ckpt_summary, dtype={'code_version': str},
-                    keep_default_na=True).iloc[0].to_dict()
-            except Exception:
-                ckpt_row = {}
-            ckpt_version = ckpt_row.get('code_version')
-            if isinstance(ckpt_version, str) and ckpt_version == code_version:
-                print(f"  Checkpoint of code version {code_version} found for "
-                      f"{layer_name}, loading and skipping recomputation.")
-                summary_rows.append(ckpt_row)
-                all_random_intercepts.append(pd.read_csv(ckpt_re))
-                with open(ckpt_model, 'rb') as f:
-                    all_results[layer_name] = pickle.load(f)
-                continue
-            print(f"  Checkpoint found for {layer_name} from code version "
-                  f"{ckpt_version!r}, not {code_version!r}: recomputing.")
+                    ckpt_summary, dtype={'code_version': str}).iloc[0].to_dict()
+                ckpt_version = ckpt_row.get('code_version')
+                if isinstance(ckpt_version, str) and ckpt_version == code_version:
+                    ckpt_ints = pd.read_csv(ckpt_re)
+                    with open(ckpt_model, 'rb') as f:
+                        ckpt_result = pickle.load(f)
+                    print(f"  Checkpoint of code version {code_version} found "
+                          f"for {layer_name}, loading and skipping recomputation.")
+                    summary_rows.append(ckpt_row)
+                    all_random_intercepts.append(ckpt_ints)
+                    all_results[layer_name] = ckpt_result
+                    continue
+                print(f"  Checkpoint found for {layer_name} from code version "
+                      f"{ckpt_version!r}, not {code_version!r}: recomputing.")
+            except Exception as e:
+                print(f"  Checkpoint of {layer_name} could not be read "
+                      f"({type(e).__name__}: {e}): recomputing.")
 
         gate = None
         try:
@@ -1354,11 +1357,18 @@ def run_batch_effect_pipeline(
 
             # Write the per-layer checkpoint immediately, before moving on.
             # This is the unit of resumable work: a layer that gets here is
-            # not recomputed on a restart of the same code version.
-            pd.DataFrame([summary_row]).to_csv(ckpt_summary, index=False)
-            re_layer.to_csv(ckpt_re, index=False)
-            with open(ckpt_model, 'wb') as f:
+            # not recomputed on a restart of the same code version. Each file
+            # is written under a temporary name and renamed, and the summary,
+            # which carries the version stamp, goes last: a job killed half
+            # way leaves no truncated file under a final name and no summary
+            # of the new version beside files of an old one.
+            with open(ckpt_model + '.tmp', 'wb') as f:
                 pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(ckpt_model + '.tmp', ckpt_model)
+            re_layer.to_csv(ckpt_re + '.tmp', index=False)
+            os.replace(ckpt_re + '.tmp', ckpt_re)
+            pd.DataFrame([summary_row]).to_csv(ckpt_summary + '.tmp', index=False)
+            os.replace(ckpt_summary + '.tmp', ckpt_summary)
             print(f"  Checkpoint written for {layer_name}")
 
             all_results[layer_name] = result

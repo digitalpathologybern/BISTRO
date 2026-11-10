@@ -673,6 +673,16 @@ def test_checkpoints_are_reused_only_on_the_same_code_version(
     assert printed.count('recomputing') == 1
     assert printed.count('loading and skipping recomputation') == 1
 
+    # a truncated checkpoint (a job killed while writing) is recomputed
+    pkl = out_dir / 'checkpoints' / 'synthetic_cp10k_model.pkl'
+    pkl.write_bytes(pkl.read_bytes()[:20])
+    again = _run_pipeline(monkeypatch, slide, out_dir, nm, version='v-test-2')
+    printed = capsys.readouterr().out
+    assert 'could not be read' in printed
+    assert printed.count('loading and skipping recomputation') == 1
+    assert list(again['layer']) == ['cp10k', 'none']
+    assert not list((out_dir / 'checkpoints').glob('*.tmp'))
+
 
 def test_code_version_is_the_git_hash_or_the_module_constant():
     import re
