@@ -6,7 +6,7 @@ import os
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for sub in ("utils", os.path.join("bin", "evaluation")):
+for sub in ("utils", os.path.join("bin", "evaluation"), os.path.join("bin", "report")):
     path = os.path.join(REPO, sub)
     if path not in sys.path:
         sys.path.insert(0, path)
@@ -14,3 +14,4 @@ for sub in ("utils", os.path.join("bin", "evaluation")):
 # One BLAS thread: the fits are tiny and the login nodes are shared.
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(var, "1")
+os.environ.setdefault("MPLBACKEND", "Agg")

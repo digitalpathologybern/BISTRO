@@ -690,3 +690,112 @@ def test_code_version_is_the_git_hash_or_the_module_constant():
     version = be._code_version()
     assert version == be.BATCH_EFFECT_VERSION or re.fullmatch(r'[0-9a-f]{7,40}', version)
     assert re.fullmatch(r'\d{4}-\d{2}-\d{2}', be.BATCH_EFFECT_VERSION)
+
+
+# ============================================================================
+# The report generator reads the layer classes
+# ============================================================================
+
+@pytest.fixture()
+def report_run(monkeypatch, slide, tmp_path):
+    """A results folder with a fitted library-size layer, a constant layer, a
+    residual layer and a failed layer."""
+    obs, counts, layers, norm_map = slide
+    broken = tmp_path / 'demo_counts_areaNorm.csv'
+    layers['none'].iloc[:-5].to_csv(broken)
+    nm = dict(norm_map, areaNorm=str(broken))
+    summary = _run_pipeline(monkeypatch, slide, tmp_path / 'batch_effect', nm)
+    return tmp_path, summary
+
+
+def test_report_metrics_follow_the_layer_classes(report_run):
+    import generate_report as gr
+    results_dir, summary = report_run
+    metrics, inputs = gr.collect_run_metrics(str(results_dir))
+    assert inputs['batch_effect']['found']
+    by = summary.set_index('layer')
+
+    def value(metric, layer):
+        sel = metrics[(metrics['metric'] == metric) & (metrics['layer'] == layer)]
+        return float(sel['value'].iloc[0]) if len(sel) else None
+
+    assert value('response_class', 'none') == gr.RESPONSE_CLASS_CODES['library_size']
+    assert value('response_class', 'scTransform') == gr.RESPONSE_CLASS_CODES['pearson_residual']
+    assert value('response_class', 'cp10k') == gr.RESPONSE_CLASS_CODES['constant_sum']
+    assert value('fit_status', 'none') == gr.FIT_STATUS_CODES['fitted']
+    assert value('fit_status', 'cp10k') == \
+        gr.FIT_STATUS_CODES['not_applicable_constant_library_size']
+    assert value('fit_status', 'areaNorm') == gr.FIT_STATUS_CODES['failed']
+    # delta BIC, LRT p and the share only for the fitted layers
+    for metric in ('delta_bic', 'lrt_p', 'icc_reml', 'shrinkage_factor'):
+        assert set(metrics.loc[metrics['metric'] == metric, 'layer']) == \
+            {'none', 'scTransform'}, metric
+    assert value('icc_reml', 'scTransform') == pytest.approx(by.loc['scTransform', 'icc_reml'])
+    # read from the row, not recomputed
+    assert value('bias_shift_pct', 'none') == pytest.approx(by.loc['none', 'bias_shift_pct'])
+    assert value('n_fov', 'none') == by.loc['none', 'n_fov']
+    assert 'response_degenerate' not in set(metrics['metric'])
+    assert list(metrics.columns[:7]) == ['dataset', 'platform', 'layer', 'transformation',
+                                         'hvg_fraction', 'metric', 'value'] \
+        or set(gr.REFERENCE_COLUMNS) - {'bistro_commit', 'cohort_date'} <= set(metrics.columns)
+
+
+def test_report_block2_groups_the_layers_by_class(report_run):
+    import matplotlib.pyplot as plt
+    import generate_report as gr
+    results_dir, summary = report_run
+    metrics, inputs = gr.collect_run_metrics(str(results_dir))
+    bands = gr.load_bands()
+    assert 'library_size_layers' not in bands and 'response_classes' in bands
+    assert '(n_fov - 1)' in bands['fov_drift']['bias_shift_formula']
+    rows, fig, html, status = gr._block_residual_fov(metrics, inputs, None, 'no reference', bands)
+    assert status == 'computed'
+    band = {r['quantity']: r['band'] for r in rows}
+    assert band['delta_bic[none]'] == 'raw counts (reference of the comparison)'
+    assert band['icc_reml[scTransform]'] == 'not banded (per-cell mean residual)'
+    assert band['delta_bic[scTransform]'] == 'not banded (per-cell mean residual)'
+    assert band['delta_bic[cp10k]'] == gr.NOT_APPLICABLE_LABEL
+    assert band['delta_bic[areaNorm]'] == 'not fitted'
+    assert 'per-cell mean residual' in html and 'Not fitted' in html
+    assert len(fig.axes) == 2                      # two panels, never two scales on one axis
+    plt.close(fig)
+
+    rows1, fig1, html1, status1 = gr._block_fov_drift(metrics, inputs, None, 'no reference', bands)
+    assert status1 == 'computed' and 'shrinkage factor at the median FOV' in html1
+    shift = [r for r in rows1 if r['quantity'] == 'bias_shift_pct[none]'][0]
+    assert shift['dataset_value'] == pytest.approx(
+        summary.set_index('layer').loc['none', 'bias_shift_pct'])
+    plt.close(fig1)
+
+
+def test_report_section_plots_take_the_fitted_layers(report_run):
+    import matplotlib.pyplot as plt
+    import generate_report as gr
+    results_dir, summary = report_run
+    fig = gr.plot_delta_bic(summary)
+    labels = [t.get_text() for ax in fig.axes for t in ax.get_yticklabels()]
+    assert sorted(labels) == ['none', 'scTransform']      # no constant, no failed layer
+    assert len(fig.axes) == 2
+    plt.close(fig)
+    ints = pd.read_csv(results_dir / 'batch_effect' / 'synthetic_random_intercepts.csv')
+    assert gr._library_size_layers(ints) == ['none']
+    fig = gr.plot_drift_and_sd(ints)
+    assert fig is not None
+    plt.close(fig)
+
+
+def test_report_classes_of_a_summary_without_the_gate_columns():
+    import generate_report as gr
+    old = pd.DataFrame({
+        'layer': ['none', 'cp10k', 'scTransform'],
+        'delta_bic': [120.0, -15.2, 900.0],
+        'response_is_library_size': [True, True, False],
+        'response_degenerate': [False, True, False],
+    })
+    cls = gr.layer_classes(old).set_index('layer')
+    assert cls.loc['none', 'response_class'] == 'library_size'
+    assert cls.loc['cp10k', 'response_class'] == 'constant_sum'
+    assert cls.loc['cp10k', 'fit_status'] == 'not_applicable_constant_library_size'
+    assert not cls.loc['cp10k', 'fitted']
+    assert cls.loc['scTransform', 'response_class'] == 'pearson_residual'
+    assert cls.loc['scTransform', 'fitted']
