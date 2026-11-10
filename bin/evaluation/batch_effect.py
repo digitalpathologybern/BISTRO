@@ -802,6 +802,43 @@ def evaluate_batch_effect_single_layer(
     return result
 
 
+def _checkpoint_reusable(row, code_version, n_boot_ci, ci_scheme, vc_column,
+                         fixed_effect_column):
+    """
+    Whether a per-layer checkpoint can stand in for a recomputation: it was
+    written by the running code version, with the same number of bootstrap
+    draws, the same resampling scheme, the same nesting column and the same
+    fixed effect. Returns (reusable, reason).
+
+    The version stamp alone would let a preview without intervals
+    (n_boot_ci = 0), or a run with another design, pass for the run that is
+    asked for.
+    """
+    def text(value):
+        return '' if value is None or (isinstance(value, float) and np.isnan(value)) \
+            else str(value)
+
+    version = row.get('code_version')
+    if not isinstance(version, str) or version != code_version:
+        return False, f"code version {version!r}, not {code_version!r}"
+    try:
+        boot = int(float(row.get('n_boot_ci')))
+    except (TypeError, ValueError):
+        return False, "no n_boot_ci in the checkpoint"
+    if boot != int(n_boot_ci):
+        return False, f"n_boot_ci {boot}, not {int(n_boot_ci)}"
+    if text(row.get('vc_column')) != text(vc_column):
+        return False, (f"vc_column {text(row.get('vc_column'))!r}, "
+                       f"not {text(vc_column)!r}")
+    if text(row.get('fixed_effect_column')) != text(fixed_effect_column):
+        return False, (f"fixed effect {text(row.get('fixed_effect_column'))!r}, "
+                       f"not {text(fixed_effect_column)!r}")
+    method = text(row.get('ci_method'))
+    if method.startswith('bootstrap_') and method != f'bootstrap_{ci_scheme}':
+        return False, f"interval {method}, not bootstrap_{ci_scheme}"
+    return True, ''
+
+
 # Entries of the result dictionary that are objects, not columns of the row.
 NON_SCALAR_KEYS = (
     'model_no_fov', 'model_with_fov', 'mixedlm_model_ml', 'mixedlm_model_reml',
@@ -1304,17 +1341,19 @@ def run_batch_effect_pipeline(
         ckpt_model   = os.path.join(checkpoint_dir, f"{dataset_name}_{layer_name}_model.pkl")
 
         # Resume: reuse a complete checkpoint only when it was written by the
-        # running code version; otherwise the layer is recomputed and its
-        # three checkpoint files are overwritten.
+        # running code version with the same settings (bootstrap draws,
+        # scheme, nesting column, fixed effect); otherwise the layer is
+        # recomputed and its three checkpoint files are overwritten.
         if (os.path.exists(ckpt_summary)
                 and os.path.exists(ckpt_re)
                 and os.path.exists(ckpt_model)):
-            ckpt_version = None
             try:
                 ckpt_row = pd.read_csv(
                     ckpt_summary, dtype={'code_version': str}).iloc[0].to_dict()
-                ckpt_version = ckpt_row.get('code_version')
-                if isinstance(ckpt_version, str) and ckpt_version == code_version:
+                reusable, why = _checkpoint_reusable(
+                    ckpt_row, code_version, n_boot_ci, ci_scheme, vc_column,
+                    tissue_column)
+                if reusable:
                     ckpt_ints = pd.read_csv(ckpt_re)
                     with open(ckpt_model, 'rb') as f:
                         ckpt_result = pickle.load(f)
@@ -1324,8 +1363,8 @@ def run_batch_effect_pipeline(
                     all_random_intercepts.append(ckpt_ints)
                     all_results[layer_name] = ckpt_result
                     continue
-                print(f"  Checkpoint found for {layer_name} from code version "
-                      f"{ckpt_version!r}, not {code_version!r}: recomputing.")
+                print(f"  Checkpoint found for {layer_name} but not reused "
+                      f"({why}): recomputing.")
             except Exception as e:
                 print(f"  Checkpoint of {layer_name} could not be read "
                       f"({type(e).__name__}: {e}): recomputing.")

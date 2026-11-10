@@ -584,8 +584,24 @@ def test_bootstrap_worker_matches_a_direct_refit():
 # reused only on the same code version
 # ============================================================================
 
+def be_module():
+    import batch_effect
+    return batch_effect
+
+
+def _fake_bootstrap(df, formula, group_col, n_boot=200, **kwargs):
+    """Stands in for the pool in the layer-loop tests (the bootstrap itself is
+    tested above)."""
+    draws = pd.DataFrame({'boot_idx': range(n_boot), 'tau2': 0.04,
+                          'sigma2': 0.16, 'group_var': np.nan})
+    return {'var_ci_lower': 0.03, 'var_ci_upper': 0.05, 'icc_ci_lower': 0.15,
+            'icc_ci_upper': 0.25, 'icc_patient_ci_lower': np.nan,
+            'icc_patient_ci_upper': np.nan, 'n_boot_ok': n_boot,
+            'n_boot_failed': 0, 'draws': draws}
+
+
 def _run_pipeline(monkeypatch, slide, out_dir, norm_map, version='v-test-1',
-                  **kwargs):
+                  n_boot_override=0, **kwargs):
     import batch_effect as be
     obs, counts = slide[0], slide[1]
     sd = _fake_sdata(obs, counts)
@@ -598,7 +614,7 @@ def _run_pipeline(monkeypatch, slide, out_dir, norm_map, version='v-test-1',
     be.run_batch_effect_pipeline(
         zarr_path='unused.zarr', nextflow_output='unused', technology='CosMx',
         tissue_annotation_path='unused.csv', output_dir=str(out_dir),
-        dataset_name='synthetic', n_boot_ci=0, n_jobs=1, **kwargs)
+        dataset_name='synthetic', n_boot_ci=n_boot_override, n_jobs=1, **kwargs)
     summary = pd.read_csv(os.path.join(out_dir, 'synthetic_batch_effect_summary.csv'),
                           dtype={'code_version': str})
     return summary
@@ -672,6 +688,17 @@ def test_checkpoints_are_reused_only_on_the_same_code_version(
     printed = capsys.readouterr().out
     assert printed.count('recomputing') == 1
     assert printed.count('loading and skipping recomputation') == 1
+
+    # a preview checkpoint (no bootstrap) does not stand in for a run with intervals
+    monkeypatch.setattr(be_module(), 'bootstrap_var_ci', _fake_bootstrap)
+    boot = _run_pipeline(monkeypatch, slide, out_dir, {'none': nm['none']},
+                         version='v-test-2', n_boot_override=3)
+    printed = capsys.readouterr().out
+    assert 'n_boot_ci 0, not 3' in printed and 'recomputing' in printed
+    assert boot.loc[0, 'n_boot_ci'] == 3 and boot.loc[0, 'ci_method'] == 'bootstrap_cluster'
+    _run_pipeline(monkeypatch, slide, out_dir, nm, version='v-test-2')
+    printed = capsys.readouterr().out
+    assert 'n_boot_ci 3, not 0' in printed            # and back: recomputed again
 
     # a truncated checkpoint (a job killed while writing) is recomputed
     pkl = out_dir / 'checkpoints' / 'synthetic_cp10k_model.pkl'
