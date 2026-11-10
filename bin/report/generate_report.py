@@ -641,16 +641,15 @@ def plot_drift_and_sd(intercepts_df):
     ax1.scatter(fov_idx[ok], u[ok], s=20, alpha=0.7, color=COLOR_POSITIVE,
                 edgecolors='black', linewidth=0.3)
 
+    stats_line = ''
     if ok.sum() > 2 and np.std(u[ok]) > 0:
         from scipy.stats import linregress
         fit = linregress(fov_idx[ok], u[ok])
         ax1.plot(fov_idx[ok], fit.intercept + fit.slope * fov_idx[ok],
                  color=COLOR_NEGATIVE, linewidth=1.5)
-        ax1.text(0.02, 0.95,
-                 f'slope = {fit.slope:.4g} per FOV\nr = {fit.rvalue:.3f}\n'
-                 f'p = {fit.pvalue:.2e}',
-                 transform=ax1.transAxes, fontsize=9, va='top', color=INK,
-                 bbox=dict(boxstyle='round', facecolor='white', alpha=0.8))
+        # in the title, so that the numbers never cover a point
+        stats_line = (f'\nslope of u_j = {fit.slope:.4g} per FOV, '
+                      f'r = {fit.rvalue:.3f}, p = {fit.pvalue:.2e}')
 
     ax1.axhline(0, color='grey', linestyle='--', linewidth=0.5)
     ax1.set_xlabel('FOV index (rank of the FOV in acquisition order)')
@@ -661,7 +660,7 @@ def plot_drift_and_sd(intercepts_df):
         ax1.set_ylabel('Relative bias, 100 (exp(u_j) - 1) %  (u_j on a linear axis)')
     else:
         ax1.set_ylabel('Random intercept u_j (per-cell mean residual)')
-    ax1.set_title(f'FOV Signal Drift (layer: {target})')
+    ax1.set_title(f'FOV Signal Drift (layer: {target}){stats_line}', fontsize=11)
 
     # ---- Right: SD of the random intercepts, library-size layers only ----
     _draw_sd_barplot(ax2, intercepts_df, 'Random Intercept Variability',

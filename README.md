@@ -387,9 +387,9 @@ Measured on Rocky Linux 9.7 with the versions listed above. Peak memory stayed
 well under the 16 GB allocated, so 8 GB is sufficient; expect a broadly
 similar wall time on any current 4-core desktop.
 
-Both entry points have been verified end to end on this dataset:
-`run_demo.sh` and `run_demo_slurm.sbatch` each complete with 20 of 20 checks
-passing.
+Both entry points run the same pipeline and the same verification, which
+completes with 20 of 20 checks passing (last verified with
+`run_demo_slurm.sbatch`).
 
 ### Expected output
 

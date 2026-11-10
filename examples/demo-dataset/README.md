@@ -84,10 +84,10 @@ For calibration, a verified run of the committed inputs (seed 42, 4 cores,
 
 | | |
 |---|---|
-| Wall time | 9 min 03 s |
+| Wall time | 7 min 28 s |
 | Peak memory | 2.8 GB |
 | Nextflow tasks | 54 |
-| Report | 1.1 MB, self-contained HTML |
+| Report | 2.0 MB, self-contained HTML |
 | Verification | 20 checks passed, 0 failed |
 
 Headline numbers from that run:
@@ -95,12 +95,13 @@ Headline numbers from that run:
 | Quantity | Injected | Recovered |
 |---|---|---|
 | FOV variance τ² | 0.04580 | 0.04084 (ratio 0.89) |
-| Drift slope per FOV | −0.02331 | −0.02190 |
-| Drift correlation | r = −0.519 | r = −0.497 |
+| Drift slope per FOV | −0.02331 | −0.02129 |
+| Drift correlation | r = −0.519 | r = −0.503 |
 | Cell types | 5 | ARI = 1.000 |
 | Marker genes in top 25 % HVG | 40 planted | 26 recovered, 10 expected by chance (p = 1.2 × 10⁻⁹) |
 | Mean–variance slope, raw counts | NB, θ = 10 | 1.288 (→ −0.031 under log(x+0.5)) |
-| LRT for the FOV effect | n/a | p ≈ 0, ΔBIC = 1612.5 |
+| LRT for the FOV effect | n/a | p ≈ 0, ΔBIC = 1620.1 |
+| End-to-end bias shift over the 16 FOVs | n/a | 37.6 % |
 
 Exact values will shift slightly with BLAS threading and package versions;
 the checks are written to tolerate that.
@@ -186,7 +187,10 @@ recover.
 |---|---|---|
 | FOV batch effect is detected | `batch_effect.u_fov` is non-zero by construction | `lrt_pvalue` in `evaluation/batch_effect/BISTRO-Demo_batch_effect_summary.csv` should be far below 0.05, and `delta_bic` strongly positive, for the `none` layer |
 | Magnitude of the batch effect | `batch_effect.realised_var_u_fov` | `var_random_intercept_reml`, same file, `none` layer, judged against the χ² sampling band for 16 FOVs (see below) |
-| Acquisition drift | `batch_effect.realised_drift_slope` and `realised_drift_pearson_r` | `drift_slope` and `drift_pearson_r`, same file; sign must match and the correlation should track the realised one |
+| Acquisition drift | `batch_effect.realised_drift_slope` and `realised_drift_pearson_r` | `drift_slope` and `drift_pearson_r`, same file (the regression of the FOV random intercepts on the FOV index); sign must match and the correlation should track the realised one |
+| Layer classes | every cell of `cp100`, `cp10k` and `cpm` has the same total by construction; at 2,000 cells scran computes its size factors; scTransform is a matrix of residuals | same file: `fit_status` is `not_applicable_constant_library_size` with an empty `delta_bic` for the three constant-sum layers; `response_class` is `library_size` for `scran` and `none`, and `pearson_residual` with `response_scale` `residual_mean` and a finite `icc_reml` for `scTransform`; eleven rows, each with a `fit_status` |
+| BIC convention | none (a property of the two criteria) | `bic_no_fov` of the `none` layer exceeds the plain BIC of the linear model, recomputed from `BISTRO-Demo_batch_effect_models.pkl`, by log(2000): both criteria count the residual variance, so `delta_bic` is the LRT statistic minus log(n_cells) |
+| End-to-end bias shift | none (a formula) | `bias_shift_pct` of the `none` layer equals 100 (exp(15 × abs(`drift_slope`)) − 1): the fitted difference between the last and the first of the 16 FOVs |
 | Cell types | `obs['true_cell_type']` in the zarr | `annotation/1.0_HVG_none_annotation.csv`; labels are recovered only up to a permutation, so score with adjusted Rand index, not accuracy |
 | Marker genes | `hvg.all_marker_genes` | the `none` column of `hvg/top_0.25_selected_hvg_per_method.csv` should be enriched for them relative to chance |
 | Mean–variance behaviour | `nb_dispersion_theta` | the raw log–log slope in `evaluation/transformation/BISTRO-Demo_transformation_summary.csv` should sit near 1–2 (Poisson to NB) and fall towards 0 under variance-stabilising transformations |
