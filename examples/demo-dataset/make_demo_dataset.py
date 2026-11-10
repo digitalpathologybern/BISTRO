@@ -353,8 +353,9 @@ def build_obs(cells, counts, rng, genes):
     obs["area_um2"] = rng.lognormal(mean=np.log(50.0), sigma=0.30, size=n_cells)
 
     # --- Negative-probe totals (InSituType background estimate) --------------
-    # run_insitutype.R uses total_counts_Negative / 20 as the per-cell mean
-    # negative-probe count, so this must be the SUM over the negative probes.
+    # run_insitutype.R divides total_counts_Negative by the number of negative
+    # probes (negative_features = 20 in demo.config) to get the per-cell mean,
+    # so this must be the SUM over the negative probes.
     obs["total_counts_Negative"] = rng.poisson(5.0, size=n_cells).astype(float)
 
     # --- Convenience QC columns, carried through but not required ------------

@@ -86,7 +86,7 @@ For calibration, a verified run of the committed inputs (seed 42, 4 cores,
 |---|---|
 | Wall time | 9 min 03 s |
 | Peak memory | 2.8 GB |
-| Nextflow tasks | 54 |
+| Nextflow tasks | 55 |
 | Report | 1.1 MB, self-contained HTML |
 | Verification | 13 checks passed, 0 failed |
 

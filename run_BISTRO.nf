@@ -518,7 +518,42 @@ process gsva_analysis {
     """
 }
 
-// 8. Run single cell annotation using InSituType
+// 8a. List the control features of the store's raw table (tables['table'],
+//     optional). The annotation counts the negative ones to turn
+//     total_counts_Negative into a per-cell mean. Only the var table is read,
+//     so the task is small whatever the dataset: its resources are set here,
+//     where they take precedence over the generic settings of a dataset config.
+process control_features {
+    label 'python_process'
+    cpus 1
+    memory '4 GB'
+    time '1h'
+
+    input:
+    path zarrFile
+    val outputDir
+
+    output:
+    path "$outputDir/control_features.tsv"
+
+    publishDir "${params.output_folder_path}", mode: 'copy'
+
+    script:
+    """
+    mkdir -p $outputDir
+    python ${projectDir}/bin/annotation/list_control_features.py $zarrFile $outputDir/control_features.tsv
+    """
+}
+
+// 8b. Run single cell annotation using InSituType
+//     The per-cell mean negative-control count is total_counts_Negative
+//     divided by the panel's number of negative-control features:
+//     params.negative_features, checked against the control features of the
+//     store, or their count when the parameter is unset. A dataset without
+//     negative-control counts stops here unless params.allow_no_background
+//     is set. Each fraction writes <fraction>_HVG_insitutype_inputs.tsv (the
+//     divisor, the background and the reference of every call) beside its
+//     annotations; a fraction restored from published output writes none.
 process insitutype_annotation {
     label 'r_process'
 
@@ -528,14 +563,19 @@ process insitutype_annotation {
     path normMatrices
     path metadataMatrix
     path hvgCSV
+    path controlFeatures
     val outputDir
 
     output:
     path "$outputDir/*.csv"
+    path "$outputDir/*_HVG_insitutype_inputs.tsv", optional: true
 
     publishDir "${params.output_folder_path}", mode: 'copy'
 
     script:
+    def negativeFeatures = params.negative_features.toString().trim()
+    def negativeFeaturesArg = negativeFeatures ? "--negative_features ${negativeFeatures}" : ''
+    def noBackgroundArg = params.allow_no_background.toString().toBoolean() ? '--allow_no_background' : ''
     """
     mkdir -p $outputDir
     PUB="${params.output_folder_path}/$outputDir"
@@ -546,7 +586,8 @@ process insitutype_annotation {
         ln -s "\$PUB"/\${FRAC}_HVG_*_annotation.csv $outputDir/
         echo "Restored fraction \$FRAC from published output"
     else
-        Rscript ${projectDir}/bin/annotation/run_insitutype.R $referenceAtlas $countMatrix $metadataMatrix $hvgCSV $outputDir $normMatrices
+        Rscript ${projectDir}/bin/annotation/run_insitutype.R $referenceAtlas $countMatrix $metadataMatrix $hvgCSV $outputDir $normMatrices \\
+            --control_features $controlFeatures --dataset "${params.datasetName}" ${negativeFeaturesArg} ${noBackgroundArg}
     fi
     """
 }
@@ -890,6 +931,19 @@ params.normalizations = params.containsKey('normalizations') ? params.normalizat
 // UpSet plot keep hvg_fractions.
 params.annotation_fractions = params.containsKey('annotation_fractions') ? params.annotation_fractions : 'threshold'
 
+// Number of negative-control features of the panel (probes or blank barcodes)
+// that were summed into total_counts_Negative. The annotation divides the
+// total by it to give InSituType the per-cell mean negative-control count.
+// Unset, the number is counted from the control features of the store's raw
+// table (tables['table']); when both are available they must agree, and when
+// neither is, the annotation stops.
+params.negative_features = params.containsKey('negative_features') ? params.negative_features : ''
+
+// Annotate a dataset that has no negative-control counts (no
+// total_counts_Negative column, or zero in every cell) without a background
+// term, with InSituType's floor. Unset, such a dataset stops the annotation.
+params.allow_no_background = params.containsKey('allow_no_background') ? params.allow_no_background : false
+
 // Toggle defaults, so that a config that omits them does not trigger the
 // "access to undefined parameter" warning. The profiles of nextflow.config
 // set skip_hvg_bench (diagnose: true, full: false).
@@ -955,6 +1009,13 @@ workflow {
                   "skip_annotation = false, or set params.referenceAnnotation to an existing " +
                   "annotation CSV, or set skip_hvg_bench = true."
         }
+    }
+
+    if (!skip_annotation && params.negative_features.toString().trim() &&
+        !(params.negative_features.toString().trim() ==~ /[1-9][0-9]*/)) {
+        error "params.negative_features = '${params.negative_features}' must be a positive whole number: " +
+              "the number of negative-control features of the panel (probes or blank barcodes) " +
+              "summed into total_counts_Negative. Leave it unset to count them from the store."
     }
 
     // ========================================================================
@@ -1162,7 +1223,8 @@ workflow {
 
     if (!skip_annotation) {
         scReferenceFile = file(params.scReferenceFile)
-        annotations = insitutype_annotation(scReferenceFile, countMatrix, allNormCollected, metadataMatrix, annoHVGCSV, outputAnno)
+        controlFeatures = control_features(zarrFile, outputAnno)
+        (annotations, annotationInputs) = insitutype_annotation(scReferenceFile, countMatrix, allNormCollected, metadataMatrix, annoHVGCSV, controlFeatures, outputAnno)
         palette_csv = cell_type_to_colormap(annotations.collect(), color_list)
         annoCollected = annotations.collect()
 

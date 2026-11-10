@@ -380,7 +380,7 @@ inside a single allocation.
 | **Wall time** | **9 min 03 s** |
 | Hardware | 4 cores of an AMD EPYC 7742, 16 GB allocated |
 | Peak memory | 2.8 GB |
-| Nextflow tasks | 54 |
+| Nextflow tasks | 55 |
 | Disk written | ~163 MB |
 
 Measured on Rocky Linux 9.7 with the versions listed above. Peak memory stayed
@@ -476,7 +476,7 @@ only as a last-resort fallback for coordinates).
 | Element | Required | Notes |
 |---|---|---|
 | `tables['filtered']` | **yes** | the AnnData that the whole pipeline operates on |
-| `tables['table']` | no | if present, re-indexed alongside `filtered` for MERSCOPE `EntityID` data |
+| `tables['table']` | no | the raw table, before filtering. If present, it is re-indexed alongside `filtered` for MERSCOPE `EntityID` data, and its control features give the annotation the number of negative-control features of the panel (see [Negative controls and the InSituType background](#negative-controls-and-the-insitutype-background)) |
 
 **`X`: the expression matrix**
 
@@ -526,7 +526,7 @@ the pipeline.
 
 | Column | When | Notes |
 |---|---|---|
-| `total_counts_Negative` | `skip_annotation = false` | **Sum** of negative-probe counts per cell. `run_insitutype.R` divides it by 20 to get the per-cell background mean. |
+| `total_counts_Negative` | `skip_annotation = false` | **Sum** of the negative-control counts per cell. `run_insitutype.R` divides it by the panel's number of negative-control features (`negative_features`) to get the per-cell mean InSituType expects. |
 | `fov` | platforms with native FOVs (CosMx) | Integer FOV index. If absent, or constant, `assignFOV` rasterizes pseudo-FOVs from `x_local_um` / `y_local_um` using the technology's tile size. |
 | `fov_center_x_um`, `fov_center_y_um` | never supplied by hand | Computed by `assignFOV` when missing. |
 
@@ -594,6 +594,13 @@ params {
     datasetName  = 'MyDataset'
     technology   = 'Xenium'        // 'CosMx' | 'Xenium' | 'MERSCOPE'
 
+    // ── Negative controls (annotation) ──────────────────────────────────
+    // Negative-control features of the panel (probes or blank barcodes)
+    // summed into total_counts_Negative. Optional when the store keeps its
+    // raw table, which is then counted; the two must agree.
+    negative_features = 20
+    // allow_no_background = true  // only for a dataset without negative-control counts
+
     // ── Platform-specific flags ─────────────────────────────────────────
     separate_fovs = '1'            // SpaNorm per-FOV ('1') or global ('0')
     add_global    = '0'
@@ -649,6 +656,38 @@ and the UpSet plot; `annotation_fractions` says at which of those fractions
 the cell-type annotation and the pathway analysis run. By default that is the
 configured HVG threshold alone (`hvgThreshold`, 0.75 by default), which is the
 only fraction the annotation agreement reads.
+
+### Negative controls and the InSituType background
+
+InSituType takes, for each cell, its **mean** negative-control count. BISTRO
+computes it as `total_counts_Negative` divided by the number of
+negative-control features of the panel (negative probes, or blank barcodes on
+MERSCOPE), for example 10 on the CosMx 1,000-plex panel, 20 on the CosMx
+6,000-plex and the Xenium 280- to 325-plex panels, 40 on the Xenium 5,000-plex
+panel and 50 on the CosMx whole-transcriptome and MERSCOPE 500-plex panels.
+InSituType does not use this mean as the cell's own background: it fits one
+slope through the origin of the means on each cell's mean count over the genes
+used and adds the fitted value to every gene, so a wrong number rescales the
+background of every cell by the same factor.
+
+* `negative_features` gives the number. When it is unset, BISTRO counts the
+  negative-control features of the store's raw table (`tables['table']`):
+  those flagged in the boolean `var` column `Negative`, or, without that
+  column, those named `NegPrb*`, `Negative*`, `NegControlProbe*` or `Blank*`.
+  When the config and the store both give a number they must agree, or the
+  annotation stops.
+* A dataset without negative-control counts (no `total_counts_Negative`
+  column, or zero in every cell), or whose number of negative-control features
+  is unknown, stops the annotation. Set `allow_no_background = true` to
+  annotate it without a background term: InSituType then uses its floor
+  (1e-5 per gene) for every cell.
+* Each annotation task writes `annotation/<fraction>_HVG_insitutype_inputs.tsv`,
+  one row per normalization: the genes used, the number of negative-control
+  features and where it came from, the background mode and slope, and the
+  reference with its scale statistics. `annotation/control_features.tsv` lists
+  the control features found in the store.
+
+The annotation uses no random numbers: the same inputs give the same labels.
 
 ### Reference annotation for the HVG benchmark
 
@@ -732,7 +771,7 @@ import spatialdata as sd
 obs = sd.SpatialData.read("my_filtered.zarr").tables["filtered"].obs
 required = ["x_local_um", "y_local_um", "x_global_um", "y_global_um", "area_um2"]
 print("missing:", [c for c in required if c not in obs.columns])
-# plus 'total_counts_Negative' if you will run annotation,
+# plus 'total_counts_Negative' if you will run annotation (and set negative_features),
 # and 'fov' for platforms with native FOVs
 ```
 
@@ -800,7 +839,8 @@ not collide, and it forwards exit codes so it is safe to wrap in `cron`,
 | `Unknown technology: ...` | `technology` must be exactly `CosMx`, `Xenium` or `MERSCOPE` |
 | R package "not found" that is definitely installed | a missing system library, not a missing package. Run `Rscript envs/install_R_packages.R --check` |
 | `Importing the numpy C-extensions failed` | `PYTHONPATH` from environment modules is shadowing the conda env; clear it (`env -u PYTHONPATH ...`) |
-| Annotation step fails on missing `total_counts_Negative` | add the column, or set `skip_annotation = true` |
+| Annotation stops with `no negative-control counts` | `total_counts_Negative` is missing or zero in every cell, or the number of negative-control features is unknown: add the column, set `negative_features`, or set `allow_no_background = true` to annotate without a background term (or `skip_annotation = true`) |
+| Annotation stops with `negative_features = N, but the store lists M negative-control features` | the config and the store's raw table disagree: correct `negative_features`, or check which features were summed into `total_counts_Negative` |
 | `module load CMake` not found | only the pathway step does this; set `skip_pathway = true` off-cluster |
 | `WARN: params.normalizations: '...' is not implemented and is skipped` | a layer name that BISTRO does not know; the warning lists the available names, and the run goes on without that layer |
 | `-profile diagnose` still runs the HVG benchmark | the dataset config sets `skip_hvg_bench` itself, which overrides the profile; comment the line out |
@@ -819,7 +859,7 @@ sub-directory names declared in the config:
 │   ├── *_areaNorm.csv, *_cpm.csv, …     # 11 normalization layers
 │   └── *_areaSF.csv, *_cpmSF.csv, …     # size factors (where applicable)
 ├── hvg/                                 # per-layer HVG tables + top-fraction selections
-├── annotation/                          # InSituType cell-type calls per HVG fraction
+├── annotation/                          # InSituType cell-type calls per HVG fraction, with the inputs of each call
 ├── pathway/                             # GO / MSigDB enrichments on HVGs
 ├── plots/                               # UpSet, pathway, GSVA, spatial plots
 └── evaluation/
