@@ -388,7 +388,7 @@ well under the 16 GB allocated, so 8 GB is sufficient; expect a broadly
 similar wall time on any current 4-core desktop.
 
 Both entry points have been verified end to end on this dataset:
-`run_demo.sh` and `run_demo_slurm.sbatch` each complete with 13 of 13 checks
+`run_demo.sh` and `run_demo_slurm.sbatch` each complete with 20 of 20 checks
 passing.
 
 ### Expected output

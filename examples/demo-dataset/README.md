@@ -88,7 +88,7 @@ For calibration, a verified run of the committed inputs (seed 42, 4 cores,
 | Peak memory | 2.8 GB |
 | Nextflow tasks | 54 |
 | Report | 1.1 MB, self-contained HTML |
-| Verification | 13 checks passed, 0 failed |
+| Verification | 20 checks passed, 0 failed |
 
 Headline numbers from that run:
 
