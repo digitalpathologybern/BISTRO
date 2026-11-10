@@ -460,88 +460,212 @@ def plot_tissue_barplot(tissue_df):
     return fig
 
 
+# ----------------------------------------------------------------------------
+# Layer classes of the batch-effect summary
+# ----------------------------------------------------------------------------
+# The batch-effect stage assigns every normalization layer to a response class
+# before any fit (response_class) and writes what happened to it (fit_status).
+# The report reads both. In the long metrics table they travel as numeric
+# codes (metrics 'response_class' and 'fit_status').
+RESPONSE_CLASS_CODES = {'library_size': 0, 'pearson_residual': 1,
+                        'constant_sum': 2}
+FIT_STATUS_CODES = {'fitted': 0, 'fitted_not_converged': 1,
+                    'not_applicable_constant_library_size': 2, 'failed': 3}
+FITTED_STATUSES = ('fitted', 'fitted_not_converged')
+NOT_APPLICABLE_LABEL = 'not applicable: constant library size by construction'
+RESIDUAL_GROUP_LABEL = 'per-cell mean residual'
+# Bars: blue and vermillion of the Okabe-Ito palette (colour-vision safe).
+COLOR_POSITIVE = '#0072B2'
+COLOR_NEGATIVE = '#D55E00'
+COLOR_RESIDUAL = '#CC79A7'
+INK = '#222222'
+
+
+# Columns of the batch-effect summary shown in section 1 of the report (the
+# CSV holds every column).
+SUMMARY_TABLE_COLUMNS = [
+    'layer', 'response_class', 'fit_status', 'n_cells', 'n_fov',
+    'lrt_statistic', 'lrt_pvalue', 'lrt_qvalue', 'delta_bic',
+    'var_random_intercept_reml', 'var_ci_lower', 'var_ci_upper',
+    'sigma2_reml', 'icc_reml', 'icc_ci_lower', 'icc_ci_upper',
+    'shrinkage_factor', 'drift_pearson_r', 'drift_pearson_p', 'drift_slope',
+    'drift_slope_se', 'bias_shift_pct', 'model_structure', 'var_vc_reml',
+]
+
+
+def _status_key(fit_status):
+    """'failed: <ErrorType>: <message>' reads as 'failed'."""
+    s = str(fit_status)
+    return 'failed' if s.startswith('failed') else s
+
+
+def _code_to_name(code, codes):
+    for name, c in codes.items():
+        if code is not None and np.isfinite(code) and int(round(code)) == c:
+            return name
+    return None
+
+
+def layer_classes(summary_df):
+    """
+    A copy of a batch-effect summary with response_class and fit_status on
+    every row and a boolean column 'fitted' (fit_status fitted or
+    fitted_not_converged).
+
+    A summary written before the class gate existed has neither column. Its
+    classes are then derived from the flags it does carry
+    (response_is_library_size False: pearson_residual; response_degenerate
+    True: constant_sum; otherwise library_size) and a row counts as fitted
+    when it has a delta BIC.
+    """
+    df = summary_df.copy()
+    if 'response_class' not in df.columns:
+        cls = pd.Series('library_size', index=df.index)
+        if 'response_degenerate' in df.columns:
+            deg = df['response_degenerate'].astype(str).str.lower() == 'true'
+            cls[deg] = 'constant_sum'
+        if 'response_is_library_size' in df.columns:
+            lib = df['response_is_library_size'].astype(str).str.lower() == 'true'
+            cls[~lib] = 'pearson_residual'
+        df['response_class'] = cls
+    if 'fit_status' not in df.columns:
+        has = df['delta_bic'].notna() if 'delta_bic' in df.columns else False
+        df['fit_status'] = np.where(has, 'fitted', 'failed')
+        df.loc[df['response_class'] == 'constant_sum', 'fit_status'] = \
+            'not_applicable_constant_library_size'
+    df['response_class'] = df['response_class'].fillna('').astype(str)
+    df['fit_status'] = df['fit_status'].fillna('').astype(str)
+    df['fitted'] = df['fit_status'].isin(FITTED_STATUSES)
+    return df
+
+
+def _library_size_layers(intercepts_df):
+    """Layers of an intercepts table whose response is a library size: from
+    its response_class column, or, for a table written before that column
+    existed, the layers that carry a relative bias."""
+    if 'response_class' in intercepts_df.columns:
+        sel = intercepts_df[intercepts_df['response_class'] == 'library_size']
+    else:
+        sel = intercepts_df[intercepts_df['relative_bias'].notna()]
+    sel = sel[sel['random_intercept'].notna()]
+    return list(pd.unique(sel['layer']))
+
+
 def plot_delta_bic(summary_df):
-    """Bar plot of delta-BIC per normalization with significance markers."""
+    """
+    Delta BIC of the fitted layers, in two groups: the layers with a
+    library-size response and, apart, the Pearson-residual layers, which are
+    modelled on their per-cell mean residual. Constant-sum layers have no
+    fit and are listed under the plot by the caller. The markers are the
+    Benjamini-Hochberg q-values of the LRT over the fitted layers.
+    """
     if summary_df is None or summary_df.empty:
         return None
 
-    df = summary_df.sort_values('delta_bic', ascending=True)
-    fig, ax = plt.subplots(figsize=(8, max(3, len(df) * 0.4)))
-    colors = ['#2ca02c' if v > 0 else '#d62728' for v in df['delta_bic']]
-    ax.barh(df['layer'], df['delta_bic'], color=colors, edgecolor='black', linewidth=0.5)
-    ax.axvline(0, color='black', linewidth=0.8)
-    ax.set_xlabel('Delta-BIC (positive = MELM preferred)')
-    ax.set_title('FOV Batch Effect: Model Comparison (OLS vs MELM)')
+    df = layer_classes(summary_df)
+    df = df[df['fitted'] & df['delta_bic'].notna()]
+    groups = [
+        ('Layers with a library-size response',
+         df[df['response_class'] == 'library_size']),
+        (f'Pearson-residual layers ({RESIDUAL_GROUP_LABEL})',
+         df[df['response_class'] == 'pearson_residual']),
+    ]
+    groups = [(t, g.sort_values('delta_bic', ascending=True))
+              for t, g in groups if len(g)]
+    if not groups:
+        return None
 
-    for i, (_, row) in enumerate(df.iterrows()):
-        qval = row.get('lrt_qvalue', row.get('lrt_pvalue', 1.0))
-        if qval < 0.001:
-            marker = '***'
-        elif qval < 0.01:
-            marker = '**'
-        elif qval < 0.05:
-            marker = '*'
-        else:
-            marker = 'n.s.'
-        x_pos = row['delta_bic'] + (ax.get_xlim()[1] - ax.get_xlim()[0]) * 0.01
-        ax.text(x_pos, i, marker, va='center', fontsize=8, color='red')
-
+    heights = [0.42 * len(g) + 0.9 for _, g in groups]
+    fig, axes = plt.subplots(len(groups), 1, squeeze=False,
+                             figsize=(8, sum(heights) + 0.8),
+                             gridspec_kw={'height_ratios': heights})
+    for ax, (title, g) in zip(axes[:, 0], groups):
+        values = g['delta_bic'].to_numpy(dtype=float)
+        colors = [COLOR_POSITIVE if v > 0 else COLOR_NEGATIVE for v in values]
+        ax.barh(g['layer'], values, color=colors, edgecolor='black',
+                linewidth=0.5, height=0.6)
+        ax.axvline(0, color='black', linewidth=0.8)
+        nonzero = np.abs(values[values != 0])
+        if len(nonzero) and nonzero.max() / max(nonzero.min(), 1.0) > 100:
+            ax.set_xscale('symlog', linthresh=10)
+        ax.set_title(title, fontsize=10, loc='left')
+        ax.margins(x=0.12)
+        for k, (_, row) in enumerate(g.iterrows()):
+            qval = row.get('lrt_qvalue', row.get('lrt_pvalue', np.nan))
+            if not np.isfinite(qval):
+                marker = ''
+            elif qval < 0.001:
+                marker = '***'
+            elif qval < 0.01:
+                marker = '**'
+            elif qval < 0.05:
+                marker = '*'
+            else:
+                marker = 'n.s.'
+            v = float(row['delta_bic'])
+            ax.annotate(marker, (v, k), xytext=(4 if v >= 0 else -4, 0),
+                        textcoords='offset points', va='center',
+                        ha='left' if v >= 0 else 'right', fontsize=8,
+                        color=INK)
+    axes[-1, 0].set_xlabel('Delta BIC (positive = MELM preferred; both criteria '
+                           'count the residual variance)')
+    fig.suptitle('FOV Batch Effect: Model Comparison (LR vs MELM)', fontsize=11)
     plt.tight_layout()
     return fig
 
 
 def plot_drift_and_sd(intercepts_df):
     """
-    Side-by-side: (left) random intercept drift scatter with r, p, slope;
-    (right) barplot of SD of random intercepts for normalization 'none'.
+    Side-by-side: (left) the FOV random intercepts u_j of the raw-counts layer
+    against the FOV index with the regression of u_j on the index (slope, r,
+    p, as the batch-effect summary reports them), the y axis labelled in
+    relative bias, 100 (exp(u_j) - 1) percent; (right) SD of the random
+    intercepts of the layers with a library-size response.
     """
     if intercepts_df is None or intercepts_df.empty:
         return None
 
     layers = intercepts_df['layer'].unique()
     target = 'none' if 'none' in layers else layers[0]
+    lib_layers = _library_size_layers(intercepts_df)
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5),
                                     gridspec_kw={'width_ratios': [2.5, 1]})
 
     # ---- Left: drift scatter for the target layer ----
     df_target = intercepts_df[intercepts_df['layer'] == target].sort_values('fov')
-    fov_idx = np.arange(len(df_target))
-    bias = df_target['relative_bias'].values
+    fov_idx = np.arange(len(df_target), dtype=float)
+    u = df_target['random_intercept'].to_numpy(dtype=float)
+    ok = np.isfinite(u)
 
-    ax1.scatter(fov_idx, bias, s=20, alpha=0.7, edgecolors='black', linewidth=0.3)
+    ax1.scatter(fov_idx[ok], u[ok], s=20, alpha=0.7, color=COLOR_POSITIVE,
+                edgecolors='black', linewidth=0.3)
 
-    if len(fov_idx) > 2 and np.std(bias) > 0:
-        from scipy.stats import pearsonr
-        r_val, p_val = pearsonr(fov_idx, bias)
-        z = np.polyfit(fov_idx, bias, 1)
-        p_line = np.poly1d(z)
-        ax1.plot(fov_idx, p_line(fov_idx), 'r-', linewidth=1.5)
+    if ok.sum() > 2 and np.std(u[ok]) > 0:
+        from scipy.stats import linregress
+        fit = linregress(fov_idx[ok], u[ok])
+        ax1.plot(fov_idx[ok], fit.intercept + fit.slope * fov_idx[ok],
+                 color=COLOR_NEGATIVE, linewidth=1.5)
         ax1.text(0.02, 0.95,
-                 f'slope = {z[0]:.4f}\nr = {r_val:.3f}\np = {p_val:.2e}',
-                 transform=ax1.transAxes, fontsize=9, va='top',
+                 f'slope = {fit.slope:.4g} per FOV\nr = {fit.rvalue:.3f}\n'
+                 f'p = {fit.pvalue:.2e}',
+                 transform=ax1.transAxes, fontsize=9, va='top', color=INK,
                  bbox=dict(boxstyle='round', facecolor='white', alpha=0.8))
 
     ax1.axhline(0, color='grey', linestyle='--', linewidth=0.5)
-    ax1.set_xlabel('FOV Acquisition Index')
-    ax1.set_ylabel('Relative Bias (exp(u_j) - 1)')
+    ax1.set_xlabel('FOV index (rank of the FOV in acquisition order)')
+    if target in lib_layers:
+        from matplotlib.ticker import FuncFormatter
+        ax1.yaxis.set_major_formatter(FuncFormatter(
+            lambda val, _pos: f'{100.0 * (np.exp(val) - 1.0):+.0f}%'))
+        ax1.set_ylabel('Relative bias, 100 (exp(u_j) - 1) %  (u_j on a linear axis)')
+    else:
+        ax1.set_ylabel('Random intercept u_j (per-cell mean residual)')
     ax1.set_title(f'FOV Signal Drift (layer: {target})')
 
-    # ---- Right: SD barplot across normalizations for "none" ----
-    sd_per_layer = (
-        intercepts_df.groupby('layer')['random_intercept']
-        .std()
-        .sort_values(ascending=False)
-        .reset_index()
-        .rename(columns={'random_intercept': 'sd'})
-    )
-
-    colors = ['#d62728' if l == target else '#4C72B0' for l in sd_per_layer['layer']]
-    ax2.barh(sd_per_layer['layer'], sd_per_layer['sd'],
-             color=colors, edgecolor='black', linewidth=0.5)
-    ax2.set_xlabel('SD of Random Intercepts')
-    ax2.set_title('Random Intercept Variability')
-    ax2.invert_yaxis()
+    # ---- Right: SD of the random intercepts, library-size layers only ----
+    _draw_sd_barplot(ax2, intercepts_df, 'Random Intercept Variability',
+                     highlight=target)
 
     plt.tight_layout()
     return fig
@@ -663,10 +787,15 @@ def _draw_drift_scatter(ax, intercepts_df, drift_r, drift_p, drift_slope, title)
     ax.set_title(title, fontsize=10, fontweight='bold')
 
 
-def _draw_sd_barplot(ax, intercepts_df, title):
-    """Draw horizontal barplot of SD of random intercepts per normalization."""
+def _draw_sd_barplot(ax, intercepts_df, title, highlight='none'):
+    """Horizontal barplot of the SD of the random intercepts of the layers
+    with a library-size response. The Pearson-residual layers are left out
+    (their intercepts are in residual units) and the constant-sum layers have
+    none."""
+    lib_layers = _library_size_layers(intercepts_df)
     sd_per_layer = (
-        intercepts_df.groupby('layer')['random_intercept']
+        intercepts_df[intercepts_df['layer'].isin(lib_layers)]
+        .groupby('layer')['random_intercept']
         .std()
         .sort_values(ascending=False)
         .reset_index()
@@ -678,15 +807,11 @@ def _draw_sd_barplot(ax, intercepts_df, title):
         ax.set_title(title)
         return
 
-    colors = ['#4C72B0'] * len(sd_per_layer)
-    # Highlight 'none' normalization
-    for i, l in enumerate(sd_per_layer['layer']):
-        if l == 'none':
-            colors[i] = '#d62728'
-
+    colors = [COLOR_NEGATIVE if l == highlight else COLOR_POSITIVE
+              for l in sd_per_layer['layer']]
     ax.barh(sd_per_layer['layer'], sd_per_layer['sd'],
             color=colors, edgecolor='black', linewidth=0.5)
-    ax.set_xlabel('SD of Random Intercepts', fontsize=8)
+    ax.set_xlabel('SD of random intercepts (library-size layers)', fontsize=8)
     ax.set_title(title, fontsize=9, fontweight='bold')
     ax.invert_yaxis()
     ax.tick_params(axis='y', labelsize=6)
@@ -1157,7 +1282,9 @@ def _find_input(results_dir, subdir, pattern):
                   + glob(os.path.join(results_dir, '**', pattern),
                          recursive=True))
     for path in sorted(candidates):
-        parts = os.path.normpath(path).split(os.sep)
+        # the folders below results_dir, so that a run stored under a path
+        # that itself contains a folder named tmp is still read
+        parts = os.path.normpath(os.path.relpath(path, results_dir)).split(os.sep)
         if 'checkpoints' in parts or 'tmp' in parts:
             continue
         return path
@@ -1303,12 +1430,17 @@ def _not_computed_notice(reason):
 
 
 def _bias_shift_pct(n_fov, slope):
-    """End-to-end bias shift, 100 x (exp(N_FOV x |slope|) - 1), the formula of
-    Supplementary Table 2, applied to the slope it is given (the decision
-    summary passes drift_slope, the slope of the per-FOV relative bias)."""
-    if n_fov is None or slope is None or not np.isfinite(slope):
+    """End-to-end bias shift, 100 x (exp((N_FOV - 1) x |slope|) - 1), the
+    formula of Supplementary Table 2: the fitted difference between the last
+    and the first FOV, with the slope of the FOV random intercept u_j on the
+    FOV index. The batch-effect stage writes it as bias_shift_pct and the
+    decision summary reads that column; this function is the fallback for a
+    summary written before the column existed, whose drift_slope is the slope
+    of the relative bias."""
+    if n_fov is None or slope is None or not np.isfinite(slope) \
+            or not np.isfinite(n_fov):
         return np.nan
-    return 100.0 * (math.exp(n_fov * abs(float(slope))) - 1.0)
+    return 100.0 * (math.exp((n_fov - 1) * abs(float(slope))) - 1.0)
 
 
 def _read_ari_matrix(path):
@@ -1340,10 +1472,18 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     'found' (bool), 'path' and 'reason', so that a block can say which file
     was used or why it could not be computed. The metrics are:
 
-      tau2_none, lrt_p, delta_bic, drift_r, drift_p, drift_slope,
-      bias_shift_pct, n_fov            from the batch-effect summary and the
-                                       random intercepts (raw-counts layer,
-                                       delta_bic for every layer)
+      tau2_none, drift_r, drift_p, drift_slope,
+      bias_shift_pct, n_fov            from the batch-effect summary, for the
+                                       raw-counts layer (bias_shift_pct and
+                                       n_fov are read from its row)
+      response_class, fit_status       per layer, as numeric codes
+                                       (RESPONSE_CLASS_CODES, FIT_STATUS_CODES)
+      delta_bic, lrt_p, icc_reml,
+      shrinkage_factor                 per fitted layer; icc_reml, the FOV
+                                       variance share, carries its bootstrap
+                                       interval in ci_lower and ci_upper. A
+                                       constant-sum or failed layer has no
+                                       such row.
       binned_cv                        from the transformation summary, per
                                        normalization and transformation
       spatial_coherence, marker_auroc,
@@ -1396,19 +1536,11 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
     else:
         summ = pd.read_csv(summary_path)
         summ['layer'] = summ['layer'].map(canonical_layer)
+        summ = layer_classes(summ)
         if dataset is None and 'dataset' in summ.columns:
             dataset = str(summ['dataset'].iloc[0])
         if 'technology' in summ.columns:
             platform = str(summ['technology'].iloc[0])
-        n_fov = None
-        if intercepts_path is not None:
-            ints = pd.read_csv(intercepts_path)
-            if 'layer' in ints.columns:
-                per_layer = ints['layer'].map(canonical_layer)
-                n_raw = int((per_layer == RAW_LAYER).sum())
-                n_fov = n_raw if n_raw > 0 else int(ints['fov'].nunique())
-        if n_fov is None and fov_summary_path is not None:
-            n_fov = int(len(pd.read_csv(fov_summary_path)))
         raw = summ[summ['layer'] == RAW_LAYER]
         if raw.empty:
             inputs['batch_effect'] = {
@@ -1419,21 +1551,49 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
             raw = raw.iloc[0]
             inputs['batch_effect'] = {'found': True, 'path': summary_path,
                                       'reason': None}
+            # FOVs in the model: from the row. A summary written before the
+            # stage recorded n_fov falls back on the intercepts table.
+            n_fov = raw.get('n_fov')
+            if n_fov is None or not np.isfinite(n_fov):
+                n_fov = None
+                if intercepts_path is not None:
+                    ints = pd.read_csv(intercepts_path)
+                    if 'layer' in ints.columns:
+                        per_layer = ints['layer'].map(canonical_layer)
+                        n_raw = int((per_layer == RAW_LAYER).sum())
+                        n_fov = n_raw if n_raw > 0 else int(ints['fov'].nunique())
+                if n_fov is None and fov_summary_path is not None:
+                    n_fov = int(len(pd.read_csv(fov_summary_path)))
+            # End-to-end bias shift: read from the row, not recomputed.
+            if 'bias_shift_pct' in summ.columns:
+                shift = raw.get('bias_shift_pct')
+            else:
+                shift = _bias_shift_pct(n_fov, raw.get('drift_slope'))
             add('tau2_none', raw.get('var_random_intercept_reml'),
                 layer=RAW_LAYER, ci_lower=raw.get('var_ci_lower'),
                 ci_upper=raw.get('var_ci_upper'))
-            add('lrt_p', raw.get('lrt_pvalue'), layer=RAW_LAYER)
             add('drift_r', raw.get('drift_pearson_r'), layer=RAW_LAYER)
             add('drift_p', raw.get('drift_pearson_p'), layer=RAW_LAYER)
             add('drift_slope', raw.get('drift_slope'), layer=RAW_LAYER)
             add('n_fov', n_fov, layer=RAW_LAYER)
-            add('bias_shift_pct', _bias_shift_pct(n_fov, raw.get('drift_slope')),
-                layer=RAW_LAYER)
+            add('bias_shift_pct', shift, layer=RAW_LAYER)
             for _, r in summ.iterrows():
+                add('response_class',
+                    RESPONSE_CLASS_CODES.get(r['response_class']),
+                    layer=r['layer'])
+                add('fit_status',
+                    FIT_STATUS_CODES.get(_status_key(r['fit_status'])),
+                    layer=r['layer'])
+                if not r['fitted']:
+                    continue
                 add('delta_bic', r.get('delta_bic'), layer=r['layer'])
-                if 'response_degenerate' in summ.columns:
-                    deg = str(r.get('response_degenerate')).lower() == 'true'
-                    add('response_degenerate', 1.0 if deg else 0.0,
+                add('lrt_p', r.get('lrt_pvalue'), layer=r['layer'])
+                if 'icc_reml' in summ.columns:
+                    add('icc_reml', r.get('icc_reml'), layer=r['layer'],
+                        ci_lower=r.get('icc_ci_lower'),
+                        ci_upper=r.get('icc_ci_upper'))
+                if 'shrinkage_factor' in summ.columns:
+                    add('shrinkage_factor', r.get('shrinkage_factor'),
                         layer=r['layer'])
 
     # ---- transformation -----------------------------------------------------
@@ -1774,6 +1934,7 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
     tau2, lrt_p, dbic = val('tau2_none'), val('lrt_p'), val('delta_bic')
     drift_r, drift_p, slope = val('drift_r'), val('drift_p'), val('drift_slope')
     shift, n_fov = val('bias_shift_pct'), val('n_fov')
+    shrinkage = val('shrinkage_factor')
     sel = _metric_value(metrics, 'tau2_none', layer=RAW_LAYER)
     ci = (float(sel['ci_lower'].iloc[0]), float(sel['ci_upper'].iloc[0])) \
         if len(sel) else (np.nan, np.nan)
@@ -1785,9 +1946,9 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
     quantities = [('tau2_none', tau2, 'tau squared (REML), raw counts'),
                   ('lrt_p', lrt_p, 'LRT p (FOV random intercept)'),
                   ('delta_bic', dbic, 'delta BIC (positive = MELM preferred)'),
-                  ('drift_r', drift_r, 'drift Pearson r'),
+                  ('drift_r', drift_r, 'drift Pearson r (u_j on the FOV index)'),
                   ('drift_p', drift_p, 'drift test p'),
-                  ('drift_slope', slope, 'drift slope per FOV'),
+                  ('drift_slope', slope, 'drift slope of u_j per FOV'),
                   ('n_fov', n_fov, 'FOVs in the model'),
                   ('bias_shift_pct', shift, 'end-to-end bias shift, percent')]
     rows = []
@@ -1856,117 +2017,262 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
                     f'{_fmt(pos["benchmark_median"], 1)} percent); '
                     f'{_fmt(pos["percentile_rank"], 0)} percent of them lie '
                     f'below this dataset.')
+    shrink_text = ''
+    if np.isfinite(shrinkage):
+        shrink_text = (
+            f'<p style="font-size:12px;color:#555">The slope and the shift are '
+            f'lower bounds: random intercepts are shrunk towards zero in FOVs '
+            f'with few cells (shrinkage factor at the median FOV: '
+            f'{_fmt(shrinkage)}; 1 means no shrinkage). The p value of the '
+            f'drift test is not affected.</p>\n')
     html = (
         f'<p><b>Band: {band or "no band"}</b> ({rule}). On the raw-counts '
         f'layer the end-to-end bias shift is <b>{_fmt(shift, 1)} percent</b> '
         f'over {_fmt(int(n_fov) if np.isfinite(n_fov) else None)} FOVs '
-        f'(drift slope {_fmt(slope, 5)} per FOV, Pearson r = {_fmt(drift_r)}, '
+        f'(slope of the FOV random intercept on the FOV index '
+        f'{_fmt(slope, 5)} per FOV, Pearson r = {_fmt(drift_r)}, '
         f'drift test p = {_fmt_p(drift_p)}). The FOV random intercept has '
         f'tau squared = {_fmt(tau2, 5)} (95 percent cluster-bootstrap interval '
         f'{_fmt(ci[0], 5)} to {_fmt(ci[1], 5)}), LRT p = {_fmt_p(lrt_p)}, '
         f'delta BIC = {_fmt(dbic, 1)}.{pos_text}</p>\n'
-        f'<p><b>Recommended action (Supplementary Table 2):</b> {action}</p>\n')
+        f'<p><b>Recommended action (Supplementary Table 2):</b> {action}</p>\n'
+        f'{shrink_text}')
     return rows, fig, html, 'computed'
 
 
 def _block_residual_fov(metrics, inputs, ref, version, bands):
+    """
+    Residual FOV effect by normalization, in three groups read from the
+    response class of each layer:
+
+      library_size      banded against the raw-counts delta BIC ('reduces' or
+                        'does not reduce the FOV effect'). Both criteria count
+                        the residual variance, and the comparison is within
+                        the dataset.
+      pearson_residual  LRT p, delta BIC and the FOV variance share of the
+                        per-cell mean residual with its interval, against the
+                        benchmark's share for the same layer. Never banded
+                        against the raw-counts delta BIC.
+      constant_sum      not applicable: constant library size by construction.
+    """
     block = BLOCK_NAMES[1]
     info = inputs.get('batch_effect', {'found': False, 'reason': 'no input'})
-    sel = _metric_value(metrics, 'delta_bic').dropna(subset=['value'])
-    if not info['found'] or sel.empty:
-        reason = info.get('reason') or 'no delta BIC per layer'
+    cls_rows = _metric_value(metrics, 'response_class').dropna(subset=['value'])
+    if not info['found'] or cls_rows.empty:
+        reason = info.get('reason') or 'no response class per layer'
         return _not_computed(block, reason, version), None, '', \
             f'not computed: {reason}'
-    dbic = sel.set_index('layer')['value']
-    deg = _metric_value(metrics, 'response_degenerate').set_index('layer')['value'] \
-        if 'response_degenerate' in set(metrics['metric']) else pd.Series(dtype=float)
-    layers = [l for l in NORM_ORDER if l in dbic.index] + \
-        [l for l in dbic.index if l not in NORM_ORDER]
-    raw_dbic = float(dbic.get(RAW_LAYER, np.nan))
-    lib_size = set(bands.get('library_size_layers', []))
-    caveat = bands.get('library_size_caveat', '')
 
-    rows, reducing, degenerate = [], [], []
-    ref_med = {}
-    for layer in layers:
-        v = float(dbic[layer])
+    def per_layer(metric, column='value'):
+        sel = _metric_value(metrics, metric)
+        return sel.set_index('layer')[column] if len(sel) else pd.Series(dtype=float)
+
+    classes = {l: _code_to_name(v, RESPONSE_CLASS_CODES)
+               for l, v in per_layer('response_class').items()}
+    statuses = {l: _code_to_name(v, FIT_STATUS_CODES)
+                for l, v in per_layer('fit_status').items()}
+    dbic, lrt_p = per_layer('delta_bic'), per_layer('lrt_p')
+    icc = per_layer('icc_reml')
+    icc_lo, icc_hi = per_layer('icc_reml', 'ci_lower'), per_layer('icc_reml', 'ci_upper')
+
+    known = list(classes)
+    layers = [l for l in NORM_ORDER if l in known] + \
+        [l for l in known if l not in NORM_ORDER]
+    fitted = [l for l in layers if statuses.get(l) in FITTED_STATUSES]
+    lib = [l for l in fitted if classes[l] == 'library_size']
+    resid = [l for l in fitted if classes[l] == 'pearson_residual']
+    constant = [l for l in layers if classes[l] == 'constant_sum']
+    failed = [l for l in layers if statuses.get(l) == 'failed']
+    not_converged = [l for l in fitted if statuses.get(l) == 'fitted_not_converged']
+    raw_dbic = float(dbic.get(RAW_LAYER, np.nan)) if RAW_LAYER in lib else np.nan
+    caveat = bands.get('constant_sum_caveat', bands.get('library_size_caveat', ''))
+
+    def num(series, layer):
+        v = series.get(layer, np.nan)
+        return float(v) if v is not None and np.isfinite(v) else np.nan
+
+    rows, reducing, ref_med = [], [], {}
+    for layer in lib:
+        v = num(dbic, layer)
         rv = _ref_series(ref, 'delta_bic', layer=layer)
         ref_med[layer] = float(np.median(rv)) if len(rv) else np.nan
-        is_deg = bool(deg.get(layer, 0.0)) or layer in lib_size
-        if is_deg:
-            band = 'library size removed by construction'
-            degenerate.append(layer)
+        if layer == RAW_LAYER:
+            band = 'raw counts (reference of the comparison)'
         elif np.isfinite(raw_dbic) and v < raw_dbic:
             band = 'reduces the FOV effect'
             reducing.append(layer)
         else:
             band = 'does not reduce the FOV effect'
         rows.append(_row(block, f'delta_bic[{layer}]', v, rv, band,
-                         caveat if is_deg else
                          'compare with the raw-counts layer; delta BIC scales '
                          'with the number of cells, so the benchmark gives the '
                          'order of magnitude, not a threshold', version))
+    resid_note = ('modelled on the per-cell mean residual; read the FOV '
+                  'variance share (the fraction of that variance, after '
+                  'tissue, that lies between FOVs), not a comparison with the '
+                  'raw-counts delta BIC')
+    resid_band = f'not banded ({RESIDUAL_GROUP_LABEL})'
+    for layer in resid:
+        rows.append(_row(block, f'icc_reml[{layer}]', num(icc, layer),
+                         _ref_series(ref, 'icc_reml', layer=layer),
+                         resid_band, resid_note, version))
+        rows.append(_row(block, f'lrt_p[{layer}]', num(lrt_p, layer),
+                         _ref_series(ref, 'lrt_p', layer=layer),
+                         resid_band, resid_note, version))
+        rows.append(_row(block, f'delta_bic[{layer}]', num(dbic, layer),
+                         _ref_series(ref, 'delta_bic', layer=layer),
+                         resid_band, resid_note, version))
+    for layer in constant:
+        rows.append(_row(block, f'delta_bic[{layer}]', np.nan, [],
+                         NOT_APPLICABLE_LABEL, caveat, version))
+    for layer in failed:
+        rows.append(_row(block, f'delta_bic[{layer}]', np.nan, [],
+                         'not fitted',
+                         'the batch-effect model failed on this layer; the '
+                         'error is in fit_status of the batch-effect summary',
+                         version))
 
-    # ---- figure: bars per layer, benchmark median and range per layer
-    fig, ax = plt.subplots(figsize=(8, max(3.5, 0.42 * len(layers))))
-    y = np.arange(len(layers))
-    colors = []
-    for layer in layers:
-        if layer in degenerate:
-            colors.append('#bdc3c7')
-        elif layer == RAW_LAYER:
-            colors.append('#2c3e50')
-        elif layer in reducing:
-            colors.append('#27ae60')
-        else:
-            colors.append(DATASET_COLOR)
-    ax.barh(y, [float(dbic[l]) for l in layers], color=colors,
-            edgecolor='black', linewidth=0.5, label='this dataset')
+    # ---- figure: delta BIC of the library-size layers (top), FOV variance
+    #      share of the Pearson-residual layers (bottom); two panels, never
+    #      two scales on one axis
+    panels = [g for g in (lib, resid) if g]
+    fig = None
     drew_ref = False
-    for i, layer in enumerate(layers):
-        rv = _ref_series(ref, 'delta_bic', layer=layer)
-        if len(rv):
-            ax.plot([rv.min(), rv.max()], [i, i], color=BENCHMARK_COLOR,
-                    linewidth=1.0, alpha=0.8, zorder=3)
-            ax.scatter([np.median(rv)], [i], marker='|', s=160,
-                       color='black', zorder=4,
-                       label='benchmark median (line: range)' if not drew_ref else None)
-            drew_ref = True
-    ax.set_yticks(y)
-    ax.set_yticklabels(layers, fontsize=8)
-    ax.invert_yaxis()
-    ax.axvline(0, color='black', linewidth=0.8)
-    ax.set_xscale('symlog', linthresh=10)
-    ax.set_xlabel('delta BIC (positive = FOV random intercept preferred; symlog axis)')
-    ax.set_title('Residual FOV effect by normalization layer', fontsize=11,
-                 fontweight='bold')
-    from matplotlib.patches import Patch
-    handles = [Patch(facecolor='#2c3e50', edgecolor='black', label='raw counts'),
-               Patch(facecolor='#27ae60', edgecolor='black',
-                     label='lower than raw counts'),
-               Patch(facecolor=DATASET_COLOR, edgecolor='black',
-                     label='not lower than raw counts'),
-               Patch(facecolor='#bdc3c7', edgecolor='black',
-                     label='library size removed by construction')]
-    if drew_ref:
-        from matplotlib.lines import Line2D
-        handles.append(Line2D([0], [0], marker='|', color='black', linestyle='-',
-                              markersize=10, label='benchmark median (line: range)'))
-    fig.legend(handles=handles, fontsize=7, loc='lower center', ncol=3,
-               frameon=False, bbox_to_anchor=(0.5, -0.02))
-    plt.tight_layout(rect=(0, 0.08, 1, 1))
+    if panels:
+        heights = [0.42 * len(g) + 0.9 for g in panels]
+        fig, axes = plt.subplots(len(panels), 1, squeeze=False,
+                                 figsize=(8, sum(heights) + 1.3),
+                                 gridspec_kw={'height_ratios': heights})
+        k = 0
+        if lib:
+            ax = axes[k, 0]
+            k += 1
+            y = np.arange(len(lib))
+            colors = ['#2c3e50' if l == RAW_LAYER
+                      else COLOR_POSITIVE if l in reducing else COLOR_NEGATIVE
+                      for l in lib]
+            ax.barh(y, [num(dbic, l) for l in lib], color=colors,
+                    edgecolor='black', linewidth=0.5, height=0.6)
+            for i, layer in enumerate(lib):
+                rv = _ref_series(ref, 'delta_bic', layer=layer)
+                if len(rv):
+                    ax.plot([rv.min(), rv.max()], [i, i], color=BENCHMARK_COLOR,
+                            linewidth=1.0, alpha=0.8, zorder=3)
+                    ax.scatter([np.median(rv)], [i], marker='|', s=160,
+                               color='black', zorder=4)
+                    drew_ref = True
+            ax.set_yticks(y)
+            ax.set_yticklabels(lib, fontsize=8)
+            ax.invert_yaxis()
+            ax.axvline(0, color='black', linewidth=0.8)
+            ax.set_xscale('symlog', linthresh=10)
+            ax.set_xlabel('delta BIC (positive = FOV random intercept '
+                          'preferred; symlog axis)')
+            ax.set_title('Layers with a library-size response', fontsize=10,
+                         loc='left')
+        if resid:
+            ax = axes[k, 0]
+            y = np.arange(len(resid))
+            vals = np.array([num(icc, l) for l in resid])
+            ax.barh(y, vals, color=COLOR_RESIDUAL, edgecolor='black',
+                    linewidth=0.5, height=0.6)
+            drew_interval = False
+            for i, layer in enumerate(resid):
+                lo, hi = num(icc_lo, layer), num(icc_hi, layer)
+                if np.isfinite(lo) and np.isfinite(hi):
+                    ax.plot([lo, hi], [i, i], color=INK, linewidth=1.4,
+                            zorder=5, solid_capstyle='butt')
+                    drew_interval = True
+                rv = _ref_series(ref, 'icc_reml', layer=layer)
+                if len(rv):
+                    ax.plot([rv.min(), rv.max()], [i + 0.38, i + 0.38],
+                            color=BENCHMARK_COLOR, linewidth=1.0, alpha=0.8,
+                            zorder=3)
+                    ax.scatter([np.median(rv)], [i + 0.38], marker='|', s=90,
+                               color='black', zorder=4)
+                    drew_ref = True
+            ax.set_yticks(y)
+            ax.set_yticklabels(resid, fontsize=8)
+            ax.invert_yaxis()
+            upper = np.nanmax(np.concatenate(
+                [vals, [num(icc_hi, l) for l in resid], [0.05]]))
+            ax.set_xlim(0, min(1.0, 1.25 * upper))
+            ax.set_xlabel('FOV variance share of the per-cell mean residual'
+                          + (' (dark line: 95 percent bootstrap interval)'
+                             if drew_interval else ''))
+            ax.set_title(f'Pearson-residual layers ({RESIDUAL_GROUP_LABEL})',
+                         fontsize=10, loc='left')
+        from matplotlib.patches import Patch
+        handles = []
+        if lib:
+            handles += [Patch(facecolor='#2c3e50', edgecolor='black',
+                              label='raw counts'),
+                        Patch(facecolor=COLOR_POSITIVE, edgecolor='black',
+                              label='lower than raw counts'),
+                        Patch(facecolor=COLOR_NEGATIVE, edgecolor='black',
+                              label='not lower than raw counts')]
+        if resid:
+            handles.append(Patch(facecolor=COLOR_RESIDUAL, edgecolor='black',
+                                 label='FOV variance share'))
+        if drew_ref:
+            from matplotlib.lines import Line2D
+            handles.append(Line2D([0], [0], marker='|', color='black',
+                                  linestyle='-', markersize=10,
+                                  label='benchmark median (line: range)'))
+        fig.suptitle('Residual FOV effect by normalization layer', fontsize=11,
+                     fontweight='bold')
+        fig.legend(handles=handles, fontsize=7, loc='lower center', ncol=3,
+                   frameon=False, bbox_to_anchor=(0.5, 0.0))
+        plt.tight_layout(rect=(0, 0.07, 1, 0.97))
 
     def listing(items):
         # 'none' is a layer name, so an empty list must not read as one
         return ', '.join(items) if items else 'no layer'
-    html = (
-        f'<p>Relative to the raw-counts layer (delta BIC {_fmt(raw_dbic, 1)}), '
-        f'the layers that lower the FOV contribution to library-size variance '
-        f'on this dataset are: <b>{listing(reducing)}</b>. Layers that do not: '
-        f'<b>{listing([l for l in layers if l not in reducing and l not in degenerate and l != RAW_LAYER])}</b>.</p>\n'
-        f'<p><b>Over-correction caveat.</b> {caveat} Affected here: '
-        f'{listing(degenerate)}.</p>\n')
-    if any(np.isfinite(v) for v in ref_med.values()):
+
+    html = ''
+    if lib:
+        others = [l for l in lib if l not in reducing and l != RAW_LAYER]
+        html += (
+            f'<p><b>Layers with a library-size response.</b> Relative to the '
+            f'raw-counts layer (delta BIC {_fmt(raw_dbic, 1)}), the layers that '
+            f'lower the FOV contribution to library-size variance on this '
+            f'dataset are: <b>{listing(reducing)}</b>. Layers that do not: '
+            f'<b>{listing(others)}</b>.</p>\n')
+    if resid:
+        items = []
+        for layer in resid:
+            share, lo, hi = num(icc, layer), num(icc_lo, layer), num(icc_hi, layer)
+            interval = (f' (95 percent bootstrap interval {_fmt(lo)} to {_fmt(hi)})'
+                        if np.isfinite(lo) and np.isfinite(hi) else '')
+            rv = _ref_series(ref, 'icc_reml', layer=layer)
+            bench = (f'; benchmark share median {_fmt(float(np.median(rv)))} '
+                     f'(range {_fmt(float(rv.min()))} to {_fmt(float(rv.max()))})'
+                     if len(rv) else '')
+            items.append(
+                f'<li><b>{layer}</b>: FOV variance share {_fmt(share)}'
+                f'{interval}, LRT p = {_fmt_p(num(lrt_p, layer))}, delta BIC = '
+                f'{_fmt(num(dbic, layer), 1)}{bench}</li>')
+        html += (
+            f'<p><b>FOV effect on the Pearson-residual layers '
+            f'({RESIDUAL_GROUP_LABEL}).</b> These layers are matrices of signed '
+            f'residuals and have no library size. They are modelled on the '
+            f'per-cell mean residual, and their FOV effect is read from the FOV '
+            f'variance share: the fraction of the variance of that mean, after '
+            f'tissue, that lies between FOVs. Their delta BIC is not compared '
+            f'with that of the raw counts.</p>\n<ul>\n' + '\n'.join(items)
+            + '\n</ul>\n')
+    if constant:
+        html += (f'<p><b>{NOT_APPLICABLE_LABEL[0].upper()}{NOT_APPLICABLE_LABEL[1:]}:'
+                 f'</b> {listing(constant)}. {caveat}</p>\n')
+    if failed:
+        html += (f'<p><b>Not fitted:</b> {listing(failed)} (the batch-effect '
+                 f'model failed; the error is in fit_status of the batch-effect '
+                 f'summary).</p>\n')
+    if not_converged:
+        html += (f'<p><b>Optimizer not converged:</b> {listing(not_converged)}; '
+                 f'the statistics of these layers are shown and should be read '
+                 f'with care.</p>\n')
+    if drew_ref:
         html += ('<p>The black ticks give the benchmark median per layer and the '
                  'grey lines its range. Delta BIC grows with the number of cells, '
                  'so the benchmark positions the order of magnitude of this '
@@ -2601,19 +2907,29 @@ def generate_html_report(results_dir, dataset_name, output_html,
 
     batch_summary = pd.read_csv(batch_summary_file) if batch_summary_file else None
     
-    # Apply Benjamini-Hochberg FDR correction across all LRT p-values
+    # Benjamini-Hochberg correction of the LRT p-values across the fitted
+    # layers only: a constant-sum or failed layer has no test and is not part
+    # of the family.
+    batch_classes = None
+    if batch_summary is not None:
+        batch_classes = layer_classes(batch_summary)
+        batch_summary['response_class'] = batch_classes['response_class']
+        batch_summary['fit_status'] = batch_classes['fit_status']
     if batch_summary is not None and 'lrt_pvalue' in batch_summary.columns:
         from statsmodels.stats.multitest import multipletests
-        valid_mask = batch_summary['lrt_pvalue'].notna()
+        valid_mask = (batch_classes['fitted']
+                      & batch_summary['lrt_pvalue'].notna()).to_numpy()
+        batch_summary['lrt_qvalue'] = np.nan
         if valid_mask.sum() > 1:
             _, qvals, _, _ = multipletests(
                 batch_summary.loc[valid_mask, 'lrt_pvalue'].values,
                 method='fdr_bh'
             )
             batch_summary.loc[valid_mask, 'lrt_qvalue'] = qvals
-        else:
-            batch_summary['lrt_qvalue'] = batch_summary['lrt_pvalue']
-    
+        elif valid_mask.sum() == 1:
+            batch_summary.loc[valid_mask, 'lrt_qvalue'] = \
+                batch_summary.loc[valid_mask, 'lrt_pvalue']
+
     intercepts = pd.read_csv(intercepts_file) if intercepts_file else None
     fov_summary = pd.read_csv(fov_summary_file) if fov_summary_file else None
     tissue_ls = pd.read_csv(tissue_ls_file) if tissue_ls_file else None
@@ -2638,17 +2954,48 @@ def generate_html_report(results_dir, dataset_name, output_html,
             section_html += f'<div><h3>Mean Library Size per Tissue Region</h3><img src="data:image/png;base64,{b64}" /></div>\n'
         section_html += '</div>\n'
 
-    # 1b. Delta-BIC
+    # 1b. Delta-BIC of the fitted layers, by response class
     if batch_summary is not None:
         fig = plot_delta_bic(batch_summary)
+        section_html += f'<h3>Delta-BIC: LR vs MELM</h3>\n'
         if fig:
             b64 = fig_to_base64(fig)
-            section_html += f'<h3>Delta-BIC: OLS vs MELM</h3>\n'
             section_html += f'<img src="data:image/png;base64,{b64}" />\n'
+        constant_layers = batch_summary.loc[
+            batch_classes['response_class'] == 'constant_sum', 'layer'].tolist()
+        failed_layers = batch_summary.loc[
+            batch_classes['fit_status'].map(_status_key) == 'failed', 'layer'].tolist()
+        n_family = int((batch_classes['fitted']
+                        & batch_summary['lrt_pvalue'].notna()).sum()) \
+            if 'lrt_pvalue' in batch_summary.columns else 0
+        section_html += (
+            f'<p style="font-size:12px;color:#555">Bars: the fitted layers. '
+            f'The Pearson-residual layers are modelled on their per-cell mean '
+            f'residual and form a group of their own. Markers: '
+            f'Benjamini-Hochberg q of the likelihood-ratio test across the '
+            f'{n_family} fitted layers (*** below 0.001, ** below 0.01, * below '
+            f'0.05, n.s. otherwise).</p>\n')
+        if constant_layers:
+            section_html += (
+                f'<p><b>{NOT_APPLICABLE_LABEL[0].upper()}{NOT_APPLICABLE_LABEL[1:]}:'
+                f'</b> {", ".join(constant_layers)}. Every cell has the same '
+                f'total in these layers, so the FOV models are not defined and '
+                f'no statistic is reported.</p>\n')
+        if failed_layers:
+            section_html += (
+                f'<p style="color:#b42318"><b>Not fitted:</b> '
+                f'{", ".join(failed_layers)} (see fit_status in the table '
+                f'below).</p>\n')
 
         section_html += '<h3>Summary Table</h3>\n'
-        section_html += batch_summary.round(4).to_html(
-            index=False, classes='dataframe', border=0)
+        shown = [c for c in SUMMARY_TABLE_COLUMNS if c in batch_summary.columns]
+        section_html += batch_summary[shown].round(4).to_html(
+            index=False, classes='dataframe', border=0, na_rep='')
+        section_html += (
+            f'<p style="font-size:12px;color:#555">Selected columns of '
+            f'{os.path.basename(batch_summary_file)}; the file holds every '
+            f'column. icc_reml is the FOV variance share, tau squared over tau '
+            f'squared plus sigma squared.</p>\n')
 
     # 1c. Drift analysis
     drift_comp_file = find_file(results_dir, "*drift_comparison*")
