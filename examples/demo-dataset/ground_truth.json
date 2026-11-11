@@ -50,6 +50,13 @@
       6.045728
     ]
   },
+  "fov_signals": {
+    "description": "Per-cell columns for the per-FOV quality-control signal diagnostic. On the log scale the intensity column carries fov_effect_share times u_f; the system-probe column carries no FOV effect; the unassigned-transcript fraction is one value per FOV, unrelated to u_f.",
+    "intensity_column": "mean_dapi",
+    "fov_effect_share": 0.5,
+    "system_column": "total_counts_System",
+    "unassigned_fraction_column": "unassigned_transcript_fraction"
+  },
   "hvg": {
     "description": "Marker genes carry the between-cell-type variance and are the genes HVG selection should preferentially recover.",
     "n_marker_genes": 40,

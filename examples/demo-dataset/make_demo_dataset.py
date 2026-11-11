@@ -18,6 +18,10 @@ not merely that the code runs:
     should preferentially recover
   * five cell types with distinct expression profiles, also written out as the
     InSituType reference -> annotation should recover the true labels
+  * a per-cell intensity column that carries a share of the per-FOV offset and
+    a system-probe count that carries none -> the per-FOV quality-control
+    signal diagnostic should find the first to share the FOV effect of library
+    size
 
 The realised values of all of these are written to ``ground_truth.json`` so a
 demo run can be checked against them.
@@ -91,6 +95,20 @@ FOV_NOISE_SD = 0.150
 
 # Residual per-cell variation in library size, on the log scale.
 CELL_NOISE_SD = 0.150
+
+# Per-cell quality-control signals for the per-FOV signal diagnostic. The
+# intensity column carries SIGNAL_FOV_SHARE of the per-FOV offset u_f on the
+# log scale; the system-probe count carries none. The unassigned-transcript
+# fraction is one value per FOV, unrelated to u_f. They are drawn from a
+# generator of their own, so that the counts and the other columns do not
+# depend on them.
+SIGNAL_FOV_SHARE = 0.5
+INTENSITY_LOG_MEAN = float(np.log(800.0))
+INTENSITY_NOISE_SD = 0.25
+SYSTEM_PROBE_MEAN = 3.0
+UNASSIGNED_LOGIT_MEAN = -1.4
+UNASSIGNED_LOGIT_SD = 0.25
+SIGNAL_SEED_OFFSET = 1
 
 CELL_TYPES = ["Epithelial", "Tcell", "Bcell", "Myeloid", "Stromal"]
 N_MARKERS_PER_TYPE = 8         # 5 x 8 = 40 marker genes = the HVG ground truth
@@ -327,7 +345,7 @@ def simulate_counts(rng, cells, beta, gamma, n_fovs):
     return counts, size_factors, u_fov
 
 
-def build_obs(cells, counts, rng, genes):
+def build_obs(cells, counts, rng, genes, u_fov, signal_rng):
     """
     Assemble the cell metadata table, i.e. ``adata.obs``.
 
@@ -357,6 +375,19 @@ def build_obs(cells, counts, rng, genes):
     # probes (negative_features = 20 in demo.config) to get the per-cell mean,
     # so this must be the SUM over the negative probes.
     obs["total_counts_Negative"] = rng.poisson(5.0, size=n_cells).astype(float)
+
+    # --- Signals of the per-FOV quality-control signal diagnostic ------------
+    # System-probe totals without a FOV effect, a per-cell intensity that
+    # carries SIGNAL_FOV_SHARE of the FOV offset, and the unassigned-transcript
+    # fraction of the cell's FOV.
+    obs["total_counts_System"] = signal_rng.poisson(
+        SYSTEM_PROBE_MEAN, size=n_cells).astype(float)
+    obs["mean_dapi"] = np.exp(
+        INTENSITY_LOG_MEAN + SIGNAL_FOV_SHARE * u_fov[cells["fov"]]
+        + signal_rng.normal(0.0, INTENSITY_NOISE_SD, size=n_cells))
+    unassigned = 1.0 / (1.0 + np.exp(-signal_rng.normal(
+        UNASSIGNED_LOGIT_MEAN, UNASSIGNED_LOGIT_SD, size=len(u_fov))))
+    obs["unassigned_transcript_fraction"] = unassigned[cells["fov"]]
 
     # --- Convenience QC columns, carried through but not required ------------
     obs["total_counts"] = counts.sum(axis=1)
@@ -457,7 +488,8 @@ def make_demo_dataset(output_dir, seed=SEED):
     beta, gamma, markers, tissue_genes = build_expression_profiles(rng, genes)
     counts, size_factors, u_fov = simulate_counts(rng, cells, beta, gamma,
                                                   n_fovs)
-    obs, cell_ids = build_obs(cells, counts, rng, genes)
+    signal_rng = np.random.default_rng(seed + SIGNAL_SEED_OFFSET)
+    obs, cell_ids = build_obs(cells, counts, rng, genes, u_fov, signal_rng)
 
     var = pd.DataFrame(index=pd.Index(genes, name=None))
     adata = ad.AnnData(X=csr_matrix(counts), obs=obs, var=var)
@@ -505,6 +537,19 @@ def make_demo_dataset(output_dir, seed=SEED):
             "realised_fov_mean_log1p_library_size": [
                 round(float(v), 6) for v in fov_mean_log_lib
             ],
+        },
+        "fov_signals": {
+            "description": (
+                "Per-cell columns for the per-FOV quality-control signal "
+                "diagnostic. On the log scale the intensity column carries "
+                "fov_effect_share times u_f; the system-probe column carries "
+                "no FOV effect; the unassigned-transcript fraction is one "
+                "value per FOV, unrelated to u_f."
+            ),
+            "intensity_column": "mean_dapi",
+            "fov_effect_share": SIGNAL_FOV_SHARE,
+            "system_column": "total_counts_System",
+            "unassigned_fraction_column": "unassigned_transcript_fraction",
         },
         "hvg": {
             "description": (

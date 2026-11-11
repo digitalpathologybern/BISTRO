@@ -109,6 +109,9 @@
                 "y_global_um",
                 "area_um2",
                 "total_counts_Negative",
+                "total_counts_System",
+                "mean_dapi",
+                "unassigned_transcript_fraction",
                 "total_counts",
                 "n_genes_by_counts",
                 "true_cell_type",
@@ -199,6 +202,31 @@
             "encoding-type": "array",
             "encoding-version": "0.2.0"
         },
+        "tables/filtered/obs/mean_dapi/.zarray": {
+            "chunks": [
+                2000
+            ],
+            "compressor": {
+                "blocksize": 0,
+                "clevel": 5,
+                "cname": "lz4",
+                "id": "blosc",
+                "shuffle": 1
+            },
+            "dimension_separator": "/",
+            "dtype": "<f8",
+            "fill_value": 0.0,
+            "filters": null,
+            "order": "C",
+            "shape": [
+                2000
+            ],
+            "zarr_format": 2
+        },
+        "tables/filtered/obs/mean_dapi/.zattrs": {
+            "encoding-type": "array",
+            "encoding-version": "0.2.0"
+        },
         "tables/filtered/obs/n_genes_by_counts/.zarray": {
             "chunks": [
                 2000
@@ -271,6 +299,31 @@
             "zarr_format": 2
         },
         "tables/filtered/obs/total_counts_Negative/.zattrs": {
+            "encoding-type": "array",
+            "encoding-version": "0.2.0"
+        },
+        "tables/filtered/obs/total_counts_System/.zarray": {
+            "chunks": [
+                2000
+            ],
+            "compressor": {
+                "blocksize": 0,
+                "clevel": 5,
+                "cname": "lz4",
+                "id": "blosc",
+                "shuffle": 1
+            },
+            "dimension_separator": "/",
+            "dtype": "<f8",
+            "fill_value": 0.0,
+            "filters": null,
+            "order": "C",
+            "shape": [
+                2000
+            ],
+            "zarr_format": 2
+        },
+        "tables/filtered/obs/total_counts_System/.zattrs": {
             "encoding-type": "array",
             "encoding-version": "0.2.0"
         },
@@ -395,6 +448,31 @@
             "zarr_format": 2
         },
         "tables/filtered/obs/true_tissue_region/codes/.zattrs": {
+            "encoding-type": "array",
+            "encoding-version": "0.2.0"
+        },
+        "tables/filtered/obs/unassigned_transcript_fraction/.zarray": {
+            "chunks": [
+                2000
+            ],
+            "compressor": {
+                "blocksize": 0,
+                "clevel": 5,
+                "cname": "lz4",
+                "id": "blosc",
+                "shuffle": 1
+            },
+            "dimension_separator": "/",
+            "dtype": "<f8",
+            "fill_value": 0.0,
+            "filters": null,
+            "order": "C",
+            "shape": [
+                2000
+            ],
+            "zarr_format": 2
+        },
+        "tables/filtered/obs/unassigned_transcript_fraction/.zattrs": {
             "encoding-type": "array",
             "encoding-version": "0.2.0"
         },

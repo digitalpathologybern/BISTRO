@@ -91,6 +91,7 @@ module load Nextflow/24.04.4
 
 cd "${REPO_DIR}"
 nextflow run "${REPO_DIR}/run_BISTRO.nf" \
+    -profile full \
     -c "${DEMO_DIR}/demo.config" \
     -c "${DEMO_DIR}/demo.cluster.config" \
     -ansi-log false

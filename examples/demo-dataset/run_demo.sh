@@ -65,7 +65,7 @@ echo
 # otherwise resurface inside the pipeline processes rather than in this script.
 echo "==> [3/4] Running BISTRO"
 cd "${REPO_DIR}"
-env -u PYTHONPATH nextflow run "${REPO_DIR}/run_BISTRO.nf" -c "${DEMO_DIR}/demo.config"
+env -u PYTHONPATH nextflow run "${REPO_DIR}/run_BISTRO.nf" -profile full -c "${DEMO_DIR}/demo.config"
 echo
 
 # ---- 4. Verify against the injected ground truth ----------------------------

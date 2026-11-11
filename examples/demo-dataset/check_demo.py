@@ -24,6 +24,10 @@ A run launched with skip_batch_effect = true is verified with
 --skip_batch_effect: the batch-effect outputs must then be absent, the report
 must record the stage as skipped by configuration, and the checks against the
 injected batch effect are reported as skipped.
+
+The per-FOV quality-control signal diagnostic runs under -profile full only
+(run_demo.sh selects it). A run without its tables reports those checks as
+skipped.
 """
 
 import argparse
@@ -42,6 +46,14 @@ from sklearn.metrics import adjusted_rand_score
 DATASET = "BISTRO-Demo"
 REF_LAYER = "none"          # the layer compared against ground truth
 HVG_CHECK_FRACTION = "0.25"
+
+# Settings of the niche grid the demo runs (lambda, Leiden resolution): the
+# workflow defaults, with the non-spatial baseline (lambda 0).
+NICHE_SETTINGS = [(lam, res) for lam in ("0.0", "0.2", "0.8")
+                  for res in ("0.5", "0.8", "1.0")]
+NICHE_DEFAULT_SETTING = ("0.8", "0.8")
+# Rows of decision block 7 that measure agreement with the region annotations.
+NICHE_EXTERNAL_ROWS = ("niche_nmi_region[", "niche_max_enrichment[")
 
 # Layers every run should produce.
 EXPECTED_LAYERS = {
@@ -110,6 +122,7 @@ def check_outputs_present(out_dir, rep, skip_batch_effect=False):
         "HVG benchmark": f"{out_dir}/evaluation/hvg_benchmark/checkpoints/*.csv",
         "annotation agreement":
             f"{out_dir}/evaluation/annotation_agreement/*_pairwise_ari_*.csv",
+        "spatial niches": f"{out_dir}/evaluation/niche/*_niche_summary_*.csv",
         "HTML report": f"{out_dir}/BISTRO_report.html",
     }
     if skip_batch_effect:
@@ -561,10 +574,11 @@ def check_annotation_agreement(out_dir, rep):
 
 def check_decision_summary(out_dir, rep):
     """decision_summary.csv carries an evidence class next to the band of
-    every row, and it is the class of the row's block: statistical for
-    blocks 1 to 3 (a property of the data representation itself), internal
-    for blocks 4 to 6 (consistency within or between pipelines). Columns are
-    read by name, never by position."""
+    every row: statistical for blocks 1 to 3 (a property of the data
+    representation itself), internal for blocks 4 to 6 (consistency within or
+    between pipelines). Block 7 carries it per row: external for the
+    enrichment of the niches within the region annotations, internal for its
+    other rows. Columns are read by name, never by position."""
     expected = {
         "1 FOV drift": "statistical",
         "2 Residual FOV effect by normalization": "statistical",
@@ -572,6 +586,7 @@ def check_decision_summary(out_dir, rep):
         "4 Normalization by goal": "internal",
         "5 HVG threshold": "internal",
         "6 Caveat": "internal",
+        "7 Spatial niches": "internal",
     }
     name = "Decision summary carries the evidence class of every block"
     path = os.path.join(out_dir, "decision_summary.csv")
@@ -579,26 +594,208 @@ def check_decision_summary(out_dir, rep):
         rep.check(name, False, f"{path} not found")
         return
     df = pd.read_csv(path)
-    missing = [c for c in ("block", "band", "evidence_class")
+    missing = [c for c in ("block", "quantity", "band", "evidence_class")
                if c not in df.columns]
     if missing:
         rep.check(name, False, f"columns missing: {', '.join(missing)}")
         return
+
+    def expected_class(block, quantity):
+        if block == "7 Spatial niches" and quantity.startswith(NICHE_EXTERNAL_ROWS):
+            return "external"
+        return expected.get(block)
+
     wrong = sorted({
         f"{block}: {cls}"
-        for block, cls in zip(df["block"].astype(str),
-                              df["evidence_class"].astype(str))
-        if cls != expected.get(block)
+        for block, quantity, cls in zip(df["block"].astype(str),
+                                        df["quantity"].astype(str),
+                                        df["evidence_class"].astype(str))
+        if cls != expected_class(block, quantity)
     })
     absent = sorted(set(expected) - set(df["block"].astype(str)))
+    n_external = int((df["evidence_class"].astype(str) == "external").sum())
     rep.check(
         name,
         len(df) > 0 and not wrong and not absent,
         f"{len(df)} rows, {len(expected)} blocks; statistical for blocks 1 to 3, "
-        f"internal for blocks 4 to 6"
+        f"internal for blocks 4 to 6, block 7 per row ({n_external} external "
+        f"enrichment rows)"
         if not wrong and not absent else
         "; ".join(wrong + [f"block missing: {b}" for b in absent]),
     )
+
+
+def check_fov_signals(out_dir, gt, rep):
+    """The per-FOV quality-control signal diagnostic: its three tables are
+    consistent with each other and with the report, and the intensity column
+    simulated with a share of the FOV offset is found to carry a FOV effect
+    that it shares with library size."""
+    be_dir = f"{out_dir}/evaluation/batch_effect"
+    summary_path = _find(f"{be_dir}/*_signal_drift_summary.csv")
+    if summary_path is None:
+        rep.skip("Per-FOV signal diagnostic",
+                 "no *_signal_drift_summary.csv: the diagnostic runs with "
+                 "fovSignals.enabled = true under -profile full")
+        return
+    truth = gt.get("fov_signals")
+    if truth is None:
+        rep.skip("Per-FOV signal diagnostic",
+                 "ground_truth.json has no fov_signals entry: regenerate the "
+                 "demo inputs with make_demo_dataset.py")
+        return
+    summary = pd.read_csv(summary_path).set_index("signal")
+    table_path = _find(f"{be_dir}/*_fov_signals.csv")
+    series_path = _find(f"{be_dir}/*_signal_intercepts.csv")
+    intensity = f"intensity_{truth['intensity_column']}"
+    expected = ["negative", "system", intensity, "area", "density", "assignment"]
+
+    problems = []
+    if table_path is None or series_path is None:
+        problems.append("the per-FOV table or the intercepts table is missing")
+    else:
+        table = pd.read_csv(table_path)
+        series = pd.read_csv(series_path)
+        if list(summary.index) != expected:
+            problems.append(f"signals {list(summary.index)}, expected {expected}")
+        if len(table) != gt["n_fovs"] or int(table["n_cells"].sum()) != gt["n_cells"]:
+            problems.append(f"{len(table)} FOVs and {int(table['n_cells'].sum())} "
+                            f"cells in the per-FOV table")
+        fitted = summary.index[summary["status"] == "fitted"]
+        without = sorted(set(fitted) - set(series["signal"]))
+        if without:
+            problems.append(f"no per-FOV series for {', '.join(without)}")
+        not_fitted = sorted(set(summary.index) - set(fitted))
+        if not_fitted:
+            problems.append(f"not fitted: {', '.join(not_fitted)}")
+    decision_path = os.path.join(out_dir, "decision_summary.csv")
+    report_path = os.path.join(out_dir, "BISTRO_report.html")
+    if os.path.exists(decision_path):
+        decision = pd.read_csv(decision_path)
+        rows = decision[decision["quantity"].astype(str).str.startswith("signal_drift_r[")]
+        if len(rows) != len(summary) or set(rows["band"]) != {"no band"} \
+                or set(rows["block"]) != {"1 FOV drift"}:
+            problems.append(f"{len(rows)} signal rows in block 1 of the decision "
+                            f"summary for {len(summary)} signals")
+    if os.path.exists(report_path):
+        with open(report_path) as fh:
+            if "Descriptive: no benchmark band for these signals." not in fh.read():
+                problems.append("the report does not show the signal table")
+    rep.check(
+        "Per-FOV signal tables, decision rows and report agree",
+        not problems,
+        f"{len(summary)} signals fitted over {gt['n_fovs']} FOVs; one "
+        f"descriptive row each in block 1" if not problems else "; ".join(problems),
+    )
+
+    if intensity in summary.index:
+        row = summary.loc[intensity]
+        ok = (row["status"] == "fitted" and row["lrt_pvalue"] < 0.05
+              and row["cross_signal_r"] > 0 and row["cross_signal_p"] < 0.05)
+        rep.check(
+            "Intensity signal shares the FOV effect of library size",
+            ok,
+            f"simulated with {truth['fov_effect_share']:g} of the FOV offset: "
+            f"LRT p = {row['lrt_pvalue']:.2e}, cross-signal r = "
+            f"{row['cross_signal_r']:.3f} (p = {row['cross_signal_p']:.2e})",
+        )
+    others = [s for s in ("negative", "system", "area") if s in summary.index]
+    if others:
+        rep.info(
+            "Signals simulated without a FOV effect",
+            "; ".join(f"{s}: LRT p = {summary.loc[s, 'lrt_pvalue']:.3f}, "
+                      f"cross-signal r = {summary.loc[s, 'cross_signal_r']:.3f}"
+                      for s in others),
+        )
+
+
+def check_niches(out_dir, gt, rep):
+    """The spatial niche step: every layer has a partition of every cell at
+    every setting of the grid with its diagnostics, the pairwise ARI matrices
+    cover the layers, and the diagnostics against the simulated tissue regions
+    are computed."""
+    niche_dir = f"{out_dir}/evaluation/niche"
+    problems = []
+    summaries = {}
+    for layer in sorted(EXPECTED_LAYERS):
+        path = _find(f"{niche_dir}/*_niche_summary_{layer}.csv")
+        if path is None:
+            problems.append(f"{layer}: no summary")
+            continue
+        summary = pd.read_csv(path, dtype={"lambda": str, "resolution": str})
+        summaries[layer] = summary
+        found = set(zip(summary["lambda"], summary["resolution"]))
+        if found != set(NICHE_SETTINGS):
+            problems.append(f"{layer}: {len(found)} of {len(NICHE_SETTINGS)} settings")
+        if not (np.isfinite(summary["chaos"]).all() and (summary["chaos"] > 0).all()
+                and (summary["n_niches"] >= 1).all()):
+            problems.append(f"{layer}: CHAOS or the number of niches is not defined")
+        lam, res = NICHE_DEFAULT_SETTING
+        labels_path = _find(f"{niche_dir}/*_niche_labels_{layer}_lambda{lam}_res{res}.csv")
+        if labels_path is None:
+            problems.append(f"{layer}: no labels at lambda {lam}, resolution {res}")
+        elif len(pd.read_csv(labels_path)) != gt["n_cells"]:
+            problems.append(f"{layer}: labels do not cover the {gt['n_cells']} cells")
+    n_labels = len(glob.glob(f"{niche_dir}/*_niche_labels_*.csv"))
+    if n_labels != len(EXPECTED_LAYERS) * len(NICHE_SETTINGS):
+        problems.append(f"{n_labels} label files, expected "
+                        f"{len(EXPECTED_LAYERS) * len(NICHE_SETTINGS)}")
+    matrices = glob.glob(f"{niche_dir}/*_niche_pairwise_ari_*.csv")
+    if len(matrices) != len(NICHE_SETTINGS):
+        problems.append(f"{len(matrices)} pairwise ARI matrices, expected "
+                        f"{len(NICHE_SETTINGS)}")
+    for path in matrices:
+        ari = pd.read_csv(path, index_col=0)
+        vals = ari.to_numpy(dtype=float)
+        if set(ari.index) != EXPECTED_LAYERS or not np.allclose(np.diag(vals), 1.0) \
+                or not np.allclose(vals, vals.T, equal_nan=True):
+            problems.append(f"{os.path.basename(path)}: not a symmetric matrix "
+                            f"over the {len(EXPECTED_LAYERS)} layers")
+    if _find(f"{niche_dir}/*_niche_mean_ari.csv") is None:
+        problems.append("no mean ARI table")
+    if _find(f"{niche_dir}/*_cell_regions.csv") is None:
+        problems.append("no per-cell region table")
+    rep.check(
+        "Niche step wrote every layer and setting",
+        not problems,
+        f"{len(summaries)} layers x {len(NICHE_SETTINGS)} settings, {n_labels} "
+        f"partitions, {len(matrices)} pairwise ARI matrices"
+        if not problems else "; ".join(problems[:6]),
+    )
+
+    lam, res = NICHE_DEFAULT_SETTING
+    rows = []
+    for layer, summary in summaries.items():
+        sel = summary[(summary["lambda"] == lam) & (summary["resolution"] == res)]
+        if len(sel):
+            rows.append(sel.iloc[0])
+    if not rows:
+        rep.check("Niche diagnostics against the tissue regions are computed",
+                  False, f"no summary row at lambda {lam}, resolution {res}")
+        return
+    at_default = pd.DataFrame(rows)
+    region_cols = ["nmi_region", "max_enrichment", "nmi_fov_region"]
+    defined = all(c in at_default.columns for c in region_cols) and bool(
+        np.isfinite(at_default[region_cols].to_numpy(dtype=float)).all())
+    in_range = defined and bool(at_default["nmi_region"].between(0, 1).all()
+                                and at_default["nmi_fov_region"].between(0, 1).all())
+    rep.check(
+        "Niche diagnostics against the tissue regions are computed",
+        defined and in_range,
+        f"lambda {lam}, resolution {res}: NMI with the regions "
+        f"{at_default['nmi_region'].min():.3f} to {at_default['nmi_region'].max():.3f}, "
+        f"NMI with the FOV within regions {at_default['nmi_fov_region'].min():.3f} "
+        f"to {at_default['nmi_fov_region'].max():.3f} over {len(at_default)} layers"
+        if defined and in_range else
+        "the region diagnostics are missing or outside [0, 1]",
+    )
+    ref = at_default[at_default["layer"] == REF_LAYER]
+    if len(ref):
+        r = ref.iloc[0]
+        rep.info(
+            f"Niches of the {REF_LAYER} layer",
+            f"lambda {lam}, resolution {res}: {int(r['n_niches'])} niches, CHAOS "
+            f"{r['chaos']:.4f}, NMI with the regions {r['nmi_region']:.3f}",
+        )
 
 
 def check_no_degenerate_outputs(out_dir, rep):
@@ -684,6 +881,7 @@ def main():
                  "the run skipped the stage (skip_batch_effect = true)")
     else:
         check_batch_effect(out_dir, gt, rep)
+        check_fov_signals(out_dir, gt, rep)
 
     print()
     print("-- Transformation (Section 2.3) --------------------------------")
@@ -697,6 +895,10 @@ def main():
     print("-- Annotation (Section 2.4) ------------------------------------")
     check_annotation(out_dir, rep)
     check_annotation_agreement(out_dir, rep)
+
+    print()
+    print("-- Spatial niches ----------------------------------------------")
+    check_niches(out_dir, gt, rep)
 
     ok = rep.summary()
     sys.exit(0 if ok else 1)
