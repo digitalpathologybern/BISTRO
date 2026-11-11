@@ -617,8 +617,14 @@ process cell_type_to_colormap {
 
 // 10. FOV Batch Effect Evaluation (Section 2.2)
 //     Runs AFTER all normalizations are complete.
-//     Fits OLS and MELM per normalization, outputs summary CSV,
-//     per-FOV random intercepts, and serialized model objects.
+//     Assigns each normalization layer to its response class, fits OLS and
+//     MELM on the fitted classes, and outputs the summary CSV (one row per
+//     layer, with response_class and fit_status), the per-FOV random
+//     intercepts and the model pickle (light by default).
+//     Per-layer checkpoints live in the published folder and are reused only
+//     when their code_version matches the running code. To recompute the
+//     step on new code, move the published evaluation/batch_effect/ folder
+//     aside and set restore_published = false (README, Resuming / caching).
 process batch_effect_evaluation {
     label 'python_process'
 
@@ -664,6 +670,9 @@ process batch_effect_evaluation {
         echo "Restored from published output"
     else
         export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
+        # One BLAS thread per process: the bootstrap runs task.cpus workers,
+        # and an unpinned BLAS opens a full thread pool in each of them.
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         python ${projectDir}/bin/evaluation/batch_effect.py \\
             --zarr $zarrFile \\
             --nextflow_output "$nextflowOutputPath" \\

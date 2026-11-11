@@ -387,9 +387,9 @@ Measured on Rocky Linux 9.7 with the versions listed above. Peak memory stayed
 well under the 16 GB allocated, so 8 GB is sufficient; expect a broadly
 similar wall time on any current 4-core desktop.
 
-Both entry points have been verified end to end on this dataset:
-`run_demo.sh` and `run_demo_slurm.sbatch` each complete with 13 of 13 checks
-passing.
+Both entry points run the same pipeline and the same verification, which
+completes with 20 of 20 checks passing (last verified with
+`run_demo_slurm.sbatch`).
 
 ### Expected output
 
@@ -403,28 +403,33 @@ Results land in `examples/demo-dataset/demo_output/`:
 | `norm/` | the 11 normalized count matrices |
 | `hvg/` | per-method HVG tables and selections |
 | `annotation/` | InSituType calls per normalization |
-| `evaluation/batch_effect/` | τ², LRT, drift statistics |
+| `evaluation/batch_effect/` | per layer: response class and fit status, τ², FOV variance share, LRT, ΔBIC, drift statistics |
 | `evaluation/transformation/` | mean–variance slopes |
 | `evaluation/hvg_benchmark/` | clustering stability, coherence, AUROC |
 | `evaluation/annotation_agreement/` | pairwise ARI between normalizations |
 
 The verification step prints a pass/fail line per check and ends with a
-summary. A correct run reports **13 passed, 0 failed**:
+summary. A correct run reports **20 passed, 0 failed**:
 
 ```
   [CHECK] PASS  All 11 normalization layers produced
+  [CHECK] PASS  Constant-sum layers (cp100, cp10k, cpm) are not fitted
+  [CHECK] PASS  scTransform is modelled on its per-cell mean residual
+            response_class pearson_residual, response_scale residual_mean, FOV variance share 0.0057
+  [CHECK] PASS  BIC of the linear model counts the residual variance
+            bic_no_fov minus the plain OLS BIC = 7.600902, log(n_cells) = 7.600902
   [CHECK] PASS  FOV batch effect is detected (LRT)
             lrt_pvalue = 0.000e+00 (injected var(u_fov) = 0.04580)
   [CHECK] PASS  tau^2 is within the sampling band implied by the FOV count
             REML 0.04084 vs injected 0.04580 (ratio 0.89)
   [CHECK] PASS  Acquisition drift recovered with the injected sign
-            realised slope -0.02331/FOV, recovered -0.02190
+            realised slope -0.02331/FOV, recovered -0.02129
   [CHECK] PASS  HVG selection is enriched for the planted markers
             26/40 markers in the top 0.25 (50 genes); p = 1.166e-09
   [CHECK] PASS  Annotation recovers the simulated cell types
             ARI = 1.000 over 2000 cells
   ...
-  13 passed, 0 failed, 2 informational, 0 skipped
+  20 passed, 0 failed, 2 informational, 0 skipped
 ```
 
 Exact numbers shift slightly with BLAS threading and package versions; the
@@ -634,7 +639,8 @@ params {
     // overrides them, so leave it commented when you use them.
     // annotation_fractions = 'threshold'
 
-    n_boot_ci            = 200     // bootstrap reps for τ² CI
+    n_boot_ci            = 200     // bootstrap draws for the intervals of τ² and of the
+                                   // FOV variance share (0 = preview, no intervals)
 
     // ── Reference annotation (HVG benchmark, Phase 4b) ───────────────────
     // Optional. Leave empty to use the pipeline's own InSituType output for
@@ -866,7 +872,7 @@ sub-directory names declared in the config:
 ├── pathway/                             # GO / MSigDB enrichments on HVGs
 ├── plots/                               # UpSet, pathway, GSVA, spatial plots
 └── evaluation/
-    ├── batch_effect/                    # OLS + MELM summaries, random intercepts, FOV summary
+    ├── batch_effect/                    # per-layer summary (class, status, OLS + MELM), random intercepts, FOV summary
     ├── transformation/                  # mean–variance, PC1 correlation, transform summary
     ├── hvg_benchmark/                   # per-layer × per-fraction clustering / coherence / AUROC
     └── annotation_agreement/            # pairwise ARI between normalizations
@@ -874,6 +880,31 @@ sub-directory names declared in the config:
 ├── stages_computed.json                 # decision layer: which stage ran and which the configuration skipped
 └── BISTRO_report.html                   # decision layer: all diagnostics for this dataset in one self-contained report
 ```
+
+### The batch-effect summary
+
+`evaluation/batch_effect/<datasetName>_batch_effect_summary.csv` has one row per
+normalization layer. Before any model is fitted, each layer is assigned to a
+class from its per-cell row sums (`response_class`), and `fit_status` says what
+happened to it:
+
+| `response_class` | Layers | What is modelled | What is reported |
+|---|---|---|---|
+| `library_size` | raw counts, areaNorm, DESeq2, TMM, SpaNorm-logpac; scran while its size factors are computed (up to 50,000 cells) | log(1 + row sum) | τ² with its bootstrap interval, the FOV variance share (`icc_reml`), LRT, ΔBIC, drift of the FOV random intercepts on the FOV index, end-to-end bias shift (`bias_shift_pct`) |
+| `pearson_residual` | scTransform, SpaNorm-pearson | per-cell mean residual, every residual bounded at ±√(N/30) | LRT, ΔBIC, the FOV variance share with its interval, drift correlation; no relative bias and no bias shift |
+| `constant_sum` | CP100, CP10K, CPM; scran above 50,000 cells | nothing: every cell has the same total, so the FOV models are not defined | `fit_status = not_applicable_constant_library_size`, every statistic empty |
+
+`fit_status` is `fitted`, `fitted_not_converged`,
+`not_applicable_constant_library_size` or `failed: <ErrorType>: <message>`; a
+layer that fails keeps its row. The LRT of the FOV variance is referenced to the
+boundary mixture ½χ²₀ + ½χ²₁ (`lrt_reference`; p = 1 when the statistic is
+zero), ΔBIC counts the residual variance in both models (ΔBIC = LRT statistic −
+log N), and the intervals come from a cluster bootstrap that resamples FOVs
+(`n_boot_ci` draws; 0 skips it). The model pickle is light by default (parameter
+tables, variance components, log-likelihoods, intercepts and bootstrap draws);
+`--save_models full` of `bin/evaluation/batch_effect.py` keeps the statsmodels
+objects, and `--diagnostic_fov_ols` adds the linear model with one dummy per FOV
+(`aic_with_fov`, `bic_with_fov`), whose design matrix is large.
 
 The report and the decision summary are written for every configuration,
 including runs with `skip_annotation = true`, `skip_hvg_bench = true` or
@@ -931,6 +962,14 @@ The pipeline caches as:
 
 To rerun a single step from scratch, delete its sub-directory under the output
 folder.
+
+The batch-effect step keeps per-layer checkpoints inside its published folder
+(`evaluation/batch_effect/checkpoints/`: one summary, one intercepts table and one
+model pickle per layer) and reuses a checkpoint whose `code_version` matches the
+running code. To recompute the step on new code, move the published
+`evaluation/batch_effect/` folder aside (checkpoints included) and set
+`restore_published = false`; otherwise the process restores the published files by
+symlink and, if only the checkpoints remain, reuses them.
 
 ---
 

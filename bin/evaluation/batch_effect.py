@@ -7,22 +7,37 @@ Evaluates the intra-slide FOV-based batch effect for each normalization
 method by fitting an OLS model (tissue only) and a Mixed-Effects Linear
 Model (MELM) with FOV as a random intercept.
 
-Implements Equations 1-5 from the BISTRO manuscript (Section 4.6).
+Each layer is first assigned to a response class from its float64 row sums:
+library_size (modelled on log(1 + row sum)), pearson_residual (scTransform,
+SpaNorm-pearson: modelled on the bounded per-cell mean residual) or
+constant_sum (CP100, CP10K, CPM; scran where its size factors are
+extrapolated: every cell has the same total, no model is defined, the layer
+is reported as not applicable).
+
+Implements the batch-effect evaluation of the BISTRO manuscript (Section 4.6).
 
 Outputs
 -------
   {dataset}_batch_effect_summary.csv
-      One row per normalization method with: AIC, BIC for both models,
-      delta-BIC, LRT p-value, random intercept variance with CI,
-      drift slope, drift Pearson r and p-value.
+      One row per normalization layer, failed layers included, with
+      response_class and fit_status. For a fitted layer: AIC and BIC of both
+      models, delta-BIC, the LRT statistic and p-value, tau-squared with its
+      bootstrap interval, sigma-squared, the FOV variance share (icc_reml)
+      with its interval, the shrinkage factor, the drift of the random
+      intercepts on the FOV index (Pearson r, p-value, slope, standard error)
+      and, for the library-size class, the end-to-end bias shift.
 
   {dataset}_random_intercepts.csv
-      Per-FOV random intercepts across all normalizations, including
-      the relative bias b_j = exp(u_j) - 1 (Equation 4).
+      Per-FOV random intercepts across all normalizations, with the cells of
+      the FOV in the model, the shrinkage factor and, for the library-size
+      class, the relative bias b_j = exp(u_j) - 1 (Equation 4). A
+      constant-sum layer contributes one row per FOV without values.
 
   {dataset}_batch_effect_models.pkl
-      Serialized full statsmodels model objects (OLS, MELM) for every
-      normalization method, enabling downstream inspection or re-analysis.
+      Per layer, the result dictionary. With --save_models light (default)
+      the models are reduced to their parameter tables, cov_re, vcomp, scale,
+      llf, converged and nobs, beside the intercepts and the bootstrap draws;
+      with --save_models full they are the statsmodels results objects.
 
   {dataset}_fov_summary.csv
       Per-FOV mean library size with spatial coordinates (fov_center_x_um,
@@ -48,6 +63,7 @@ import gc
 import os
 import pickle
 import sys
+import traceback
 
 import numpy as np
 import pandas as pd
@@ -56,11 +72,150 @@ from scipy.stats import pearsonr
 
 # Add utils to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'utils'))
-from helpers import calculate_library_size, var_ci_chisq, lrt_pvalue, bootstrap_var_ci
+from helpers import (
+    calculate_library_size, var_ci_chisq, lrt_pvalue, bootstrap_var_ci,
+    classify_layer_response, LRT_ZERO_TOL,
+)
 from data_loader import (
     load_spatialdata, discover_norm_layers, load_layer_into_spatialdata,
     unload_layer, load_fov_from_metadata, load_tissue_annotations,
 )
+
+
+# ============================================================================
+# Constants of the stage
+# ============================================================================
+
+# Date-stamped version of the stage, bumped on every change of this file or of
+# the helpers it calls. It stamps the rows and the checkpoints when the code
+# does not run from a git checkout (see _code_version).
+BATCH_EFFECT_VERSION = '2026-11-10'
+
+# Pearson-residual layers: every residual is bounded at +/- sqrt(N / 30) before
+# the per-cell mean is taken, N the cells modelled. This is the bound
+# Seurat's SCTransform applies to its own residuals.
+RESIDUAL_BOUND_DIVISOR = 30
+# resp_extreme_share: the 0.1 percent most deviant cells, at least 10 cells.
+EXTREME_SHARE_FRACTION = 0.001
+EXTREME_SHARE_MIN_CELLS = 10
+# tau2_at_boundary: tau2_reml below this fraction of sigma2_reml. A boundary
+# fit reports a variance of about 1e-10 sigma2, never exactly 0.
+BOUNDARY_TAU2_FRACTION = 1e-8
+# Nested rows: drift_note when the patient variance exceeds this fraction of
+# the FOV (core) variance.
+DRIFT_NOTE_PATIENT_FRACTION = 0.1
+DRIFT_NOTE_TEXT = ('within-patient intercepts; near nominal only when the '
+                   'patient variance is small')
+
+FIT_STATUS_FITTED = 'fitted'
+FIT_STATUS_NOT_CONVERGED = 'fitted_not_converged'
+FIT_STATUS_CONSTANT = 'not_applicable_constant_library_size'
+LRT_REFERENCE = '0.5*chi2_1+0.5*chi2_0'
+BIC_CONVENTION = 'residual_variance_counted'
+
+
+def _code_version():
+    """
+    Version stamp of the running code: the short hash of
+    ``git rev-parse --short HEAD`` when this file sits in a git checkout whose
+    top level is the repository root, else BATCH_EFFECT_VERSION.
+    """
+    import subprocess
+    repo = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         '..', '..'))
+    try:
+        top = subprocess.run(['git', '-C', repo, 'rev-parse', '--show-toplevel'],
+                             capture_output=True, text=True, timeout=30)
+        if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != repo:
+            return BATCH_EFFECT_VERSION
+        rev = subprocess.run(['git', '-C', repo, 'rev-parse', '--short', 'HEAD'],
+                             capture_output=True, text=True, timeout=30)
+        if rev.returncode == 0 and rev.stdout.strip():
+            return rev.stdout.strip()
+    except Exception:
+        pass
+    return BATCH_EFFECT_VERSION
+
+
+# ============================================================================
+# Responses
+# ============================================================================
+
+def _mean_residual_clipped(matrix, rows, bound, chunk_elements=20_000_000):
+    """
+    Per-cell mean of the residuals after bounding every entry at +/- bound.
+
+    Accumulated in float64 by row chunks over the (float32) layer; the layer
+    is never copied as a whole.
+
+    Parameters
+    ----------
+    matrix : 2-D array (cells x genes)
+        The residual layer.
+    rows : np.ndarray of int
+        Positions of the cells to compute (the cells modelled).
+    bound : float
+        The bound B; entries are clipped to [-B, B].
+
+    Returns
+    -------
+    (mean, n_clipped, n_cells_clipped)
+        mean : float64 array, one value per requested cell
+        n_clipped : number of entries the bound moved
+        n_cells_clipped : number of cells with at least one moved entry
+    """
+    n_genes = matrix.shape[1]
+    step = max(1, int(chunk_elements // max(n_genes, 1)))
+    out = np.empty(len(rows), dtype=np.float64)
+    n_clipped = 0
+    n_cells_clipped = 0
+    for start in range(0, len(rows), step):
+        idx = rows[start:start + step]
+        block = np.asarray(matrix[idx], dtype=np.float64)
+        moved = np.abs(block) > bound
+        per_cell = moved.sum(axis=1)
+        n_clipped += int(per_cell.sum())
+        n_cells_clipped += int((per_cell > 0).sum())
+        np.clip(block, -bound, bound, out=block)
+        out[start:start + len(idx)] = block.sum(axis=1) / n_genes
+    return out, n_clipped, n_cells_clipped
+
+
+def _extreme_share(y, levels):
+    """
+    Share of the response's sum of squares about the fixed-effect level means
+    carried by the EXTREME_SHARE_FRACTION most deviant cells (at least
+    EXTREME_SHARE_MIN_CELLS cells). Near the fraction itself for a
+    well-behaved response; near 1 when a few cells set the variance.
+    """
+    y = np.asarray(y, dtype=np.float64)
+    centred = y - pd.Series(y).groupby(np.asarray(levels), observed=True).transform('mean').to_numpy()
+    sq = centred ** 2
+    total = float(sq.sum())
+    if not np.isfinite(total) or total <= 0:
+        return np.nan
+    k = int(min(len(sq), max(EXTREME_SHARE_MIN_CELLS,
+                             np.ceil(EXTREME_SHARE_FRACTION * len(sq)))))
+    return float(np.sort(sq)[-k:].sum() / total)
+
+
+def _light_model(results):
+    """
+    What the light pickle keeps of a fitted model: the parameter tables and,
+    for a mixed model, cov_re, vcomp, scale and the convergence flag; llf and
+    nobs for both. Enough to recompute every criterion and the FOV variance
+    share without a refit.
+    """
+    if results is None:
+        return None
+    out = {'params': results.params, 'bse': results.bse,
+           'llf': float(results.llf), 'nobs': float(results.nobs)}
+    if hasattr(results, 'cov_re'):
+        out.update({'cov_re': results.cov_re,
+                    'vcomp': np.asarray(results.vcomp, dtype=float),
+                    'scale': float(results.scale),
+                    'converged': bool(results.converged)})
+    return out
 
 
 # ============================================================================
@@ -82,13 +237,32 @@ def evaluate_batch_effect_single_layer(
     ci_scheme="cluster",
     n_boot_ci=200,
     vc_column=None,
+    diagnostic_fov_ols=False,
+    save_models='light',
+    gate=None,
+    code_version=None,
 ):
     """
-    Fit OLS and MELM models for a single normalization layer to evaluate
-    the FOV-based batch effect.
+    Evaluate the FOV-based batch effect of one normalization layer.
 
-    This function implements the statistical framework described in
-    Section 4.6 (Batch effect evaluation) of the BISTRO manuscript:
+    The layer is first assigned to a class from its float64 row sums
+    (helpers.classify_layer_response), before any model is fitted:
+
+      - ``library_size``: the response is y_i = log(1 + L_i), L_i the float64
+        row sum of the layer.
+      - ``pearson_residual`` (scTransform, SpaNorm-pearson): the row sum is a
+        signed total of residuals, not a library size. The response is the
+        per-cell mean of the residuals after bounding every entry at
+        +/- sqrt(N / 30), N the cells modelled. No relative bias and no bias
+        shift is formed.
+      - ``constant_sum`` (CP100, CP10K, CPM; scran where its size factors are
+        extrapolated): every cell has the same total, the response has no
+        variance and the models are not defined. No model is fitted; the row
+        is written with fit_status 'not_applicable_constant_library_size' and
+        every statistic NaN.
+
+    For the two fitted classes (Section 4.6, Batch-effect evaluation, of the
+    BISTRO manuscript):
 
       - Equation 1 (LR model):
             y_i = b0 + sum_k(bk * I[tissue_i = k]) + e_i
@@ -97,105 +271,136 @@ def evaluate_batch_effect_single_layer(
       - Equation 2 (MELM):
             y_i = b0 + sum_k(bk * I[tissue_i = k]) + u_j[i] + e_i
         where u_j ~ N(0, tau^2) is the FOV-specific random intercept.
-        Fitted twice: once with ML (for BIC/AIC/LRT model comparison)
-        and once with REML (for unbiased random intercept extraction
-        and drift analysis).
+        Fitted twice (Powell): with ML for BIC/AIC and the likelihood ratio
+        test, and with REML for the variance components and the per-FOV
+        random intercepts.
 
       - Equation 3 (Likelihood ratio test):
             Lambda = 2 * (loglik_MELM - loglik_LR)
-        tested against the boundary mixture 0.5*chi2_1 + 0.5*chi2_0, since
-        the FOV variance cannot be negative. Uses the ML fits (consistent
-        with BIC comparison).
+        referenced to the boundary mixture 0.5*chi2_1 + 0.5*chi2_0, since
+        the FOV variance cannot be negative: p = 0.5 P(chi2_1 >= Lambda) for
+        Lambda > 0 and p = 1 for Lambda = 0 (a statistic below
+        helpers.LRT_ZERO_TOL counts as zero).
+
+      - Delta BIC = BIC_LR - BIC_MELM, both criteria counting the residual
+        variance, so that Delta BIC = Lambda - log(N).
 
       - With vc_column (the TMA's patient), FOVs are nested in it:
             y_i = b0 + sum_k(bk * I[tissue_i = k]) + v_p[i] + u_j[i] + e_i
         v_p ~ N(0, sigma_p^2) is the patient intercept shared by that
         patient's FOVs and u_j ~ N(0, tau^2) the FOV intercept within it.
-        The LRT then tests tau^2 against the model that keeps v_p.
+        The LRT and Delta BIC then compare with the model that keeps v_p.
 
-      - Equation 4 (Relative bias per FOV):
+      - FOV variance share (intraclass correlation), from the REML fit:
+            rho = tau^2 / (tau^2 + sigma^2)
+        nested: tau^2 / (tau^2 + sigma_p^2 + sigma^2), with the patient share
+        sigma_p^2 / (tau^2 + sigma_p^2 + sigma^2) beside it.
+
+      - Equation 4 (Relative bias per FOV), library-size class only:
             b_j = exp(u_hat_j) - 1
-        Extracted from the REML fit (unbiased variance components).
 
-      - Equation 5 (Bootstrap CI for tau^2):
-        Cluster bootstrap: resample the top-level groups (FOVs, or patients
-        with their FOVs when nested), refit REML MELM, collect tau-squared,
-        take quantiles. Replaces the chi-squared approximation which has
-        poor coverage for small group counts.
+      - Interval of tau^2 and of the share: nonparametric cluster bootstrap.
+        The top-level groups (FOVs, or patients with their FOVs when nested)
+        are resampled with replacement, the REML MELM is refitted, and the
+        percentile interval is taken over the refits.
 
-    Additionally, this function computes a drift regression by fitting
-    the random intercepts against the FOV acquisition index using OLS,
-    to quantify systematic signal degradation during imaging.
+      - Drift: ordinary least-squares regression of u_j on the FOV index, the
+        rank of FOV j among the FOVs sorted by identifier (0 to J - 1). The
+        end-to-end bias shift, 100 (exp((J - 1) |slope|) - 1) percent, is the
+        fitted difference between the last and the first FOV (library-size
+        class only). The regression on the identifier itself is kept as a
+        secondary set of columns.
 
     Parameters
     ----------
     sd_obj : spatialdata.SpatialData
-        SpatialData object with 'filtered' table. The specified layer must
-        already be loaded into sd_obj.tables['filtered'].layers[layer_name].
+        SpatialData object with 'filtered' table. The layer must have been
+        loaded with data_loader.load_layer_into_spatialdata, which also stores
+        obs['rowsum64__<layer>'].
     layer_name : str
         Name of the normalization layer to evaluate (e.g. 'cpm', 'scTransform').
     dataset_name : str
         Name of the dataset, used for labeling output rows.
     technology : str
         iST platform name ('CosMx', 'Xenium', 'MERSCOPE').
-    libsize_column : str, optional
-        Column name for library size in obs (default 'library_size').
+    libsize_column, use_log :
+        Accepted for backward compatibility and ignored: the class of the
+        layer decides the response and its transform.
     tissue_column : str, optional
-        Column name for tissue region annotations in obs
-        (default 'tissue_annotations').
+        Column name of the fixed effect in obs (default 'tissue_annotations').
     fov_column : str, optional
         Column name for FOV identifier in obs (default 'fov').
-    use_log : bool, optional
-        If True (default), use log1p(library_size) as the dependent variable
-        in the regression models.
     n_boot_ci : int, optional
-        Number of bootstrap iterations for the tau-squared CI (default 200).
+        Number of bootstrap iterations (default 200). 0 skips the bootstrap
+        (preview mode): intervals NaN, ci_method 'none'.
+    vc_column : str, optional
+        obs column FOVs are nested in (the TMA's patient).
+    diagnostic_fov_ols : bool, optional
+        Also fit the OLS with tissue plus FOV dummies and write aic_with_fov
+        and bic_with_fov (default False: both NaN). Its dense design matrix
+        sets the memory peak of the stage.
+    save_models : {'light', 'full'}
+        What the returned dictionary holds for the fitted models: 'light' the
+        parameter tables, cov_re, vcomp, scale, llf, converged and nobs;
+        'full' the statsmodels results objects.
+    gate : dict, optional
+        Result of classify_layer_response when the caller already ran it.
+    code_version : str, optional
+        Version stamp written to the row (default _code_version()).
 
     Returns
     -------
     dict
-        Dictionary containing model comparison statistics (from ML fit),
-        random intercepts and drift analysis (from REML fit), and
-        bootstrap CI for the random intercept variance.
+        Every scalar entry is a column of the summary row. The non-scalar
+        entries are the per-FOV intercepts table
+        ('random_effects_mixedlm_model_random_intercept'), the bootstrap
+        draws ('bootstrap_draws') and the four model entries.
     """
+    from scipy.stats import linregress
+
     print(f"Evaluating batch effect for layer: {layer_name}")
 
-    matrix = sd_obj.tables['filtered'].layers[layer_name]
     adata = sd_obj.tables['filtered']
+    matrix = adata.layers[layer_name]
+    rowsum_col = f'rowsum64__{layer_name}'
+    if rowsum_col not in adata.obs.columns:
+        raise KeyError(
+            f"obs['{rowsum_col}'] is missing: load the layer with "
+            f"data_loader.load_layer_into_spatialdata")
+    rowsum64 = adata.obs[rowsum_col].to_numpy(dtype=np.float64)
+    n_genes = int(matrix.shape[1])
+    if code_version is None:
+        code_version = _code_version()
 
-    # Compute library size from the normalized expression matrix
-    library_sizes = calculate_library_size(matrix)
-    adata.obs['library_size'] = library_sizes
-    adata.obs['log_LS'] = np.log1p(library_sizes)
+    # ---- Class of the layer, before any fit ----
+    if gate is None:
+        gate = classify_layer_response(rowsum64, layer_name, len(rowsum64))
+    response_class = gate['response_class']
+    print(f"  Response class: {response_class} "
+          f"(median row sum {gate['rowsum_median']:.6g}, share within "
+          f"tolerance {gate['share_within_tol']:.6f}, "
+          f"{gate['n_neg_rowsum']} negative and "
+          f"{gate['n_nonfinite_rowsum']} non-finite row sums)")
 
-    n_nan = int(np.isnan(adata.obs['log_LS']).sum())
-    n_neg = int((library_sizes < 0).sum())
-
-    # True only when the row sum is a non-negative per-cell total.
-    response_is_library_size = (n_nan == 0 and n_neg == 0)
-
-    if not response_is_library_size and use_log:
-        print(f"  NOTE: layer '{layer_name}' has {n_neg} cells with a negative "
-              f"row sum and {n_nan} non-finite log values. Its row sum is a "
-              f"residual total, not a library size; falling back to the "
-              f"untransformed response and marking the library-size drift and "
-              f"relative-bias statistics undefined for this layer.")
-        use_log = False
-
-    # Prepare modelling dataframe with required columns
+    # ---- Modelling frame: the cells with a fixed-effect label, a FOV and,
+    #      when nested, a patient ----
     nested = bool(vc_column and vc_column in adata.obs.columns)
-    required_cols = [libsize_column, tissue_column, fov_column]
-    if use_log:
-        required_cols.append('log_LS')
-    if nested:
-        required_cols.append(vc_column)
-    df = adata.obs[required_cols].copy()
+    label_cols = [tissue_column, fov_column] + ([vc_column] if nested else [])
+    df = adata.obs[label_cols].copy()
+    df['_pos'] = np.arange(len(df))
     # A blank label is a missing label, not a level of its own.
     for col in [tissue_column] + ([vc_column] if nested else []):
         if not pd.api.types.is_numeric_dtype(df[col]):
             df[col] = df[col].astype(object).where(
                 df[col].astype(str).str.strip() != '', np.nan)
+    n_cells_all = len(df)
+    fovs_all = set(df[fov_column].dropna().unique())
     df.dropna(inplace=True)
+    n_cells_dropped = n_cells_all - len(df)
+    n_fovs_dropped = len(fovs_all - set(df[fov_column].unique()))
+    if n_cells_dropped:
+        print(f"  {n_cells_dropped} cells without a label dropped "
+              f"({n_fovs_dropped} FOVs dropped with them)")
 
     df[tissue_column] = df[tissue_column].astype('category')
     df[fov_column] = df[fov_column].astype('int')
@@ -221,31 +426,184 @@ def evaluate_batch_effect_single_layer(
         group_col = fov_col
         vc_formula = None
 
-    y_col = 'log_LS' if use_log else libsize_column
+    # ---- Response of the class ----
+    nan = np.nan
+    residual_bound, n_clipped, n_cells_clipped = nan, nan, nan
+    n_cells_nonfinite_response = 0
+    y_col = None
+    if response_class == 'library_size':
+        y_col = 'log_LS'
+        df[y_col] = np.log1p(rowsum64[df['_pos'].to_numpy()])
+        response_scale = 'log1p'
+    elif response_class == 'pearson_residual':
+        y_col = 'mean_residual'
+        residual_bound = float(np.sqrt(len(df) / RESIDUAL_BOUND_DIVISOR))
+        y, n_clipped, n_cells_clipped = _mean_residual_clipped(
+            matrix, df['_pos'].to_numpy(), residual_bound)
+        df[y_col] = y
+        response_scale = 'residual_mean'
+        print(f"  Per-cell mean residual, entries bounded at +/- "
+              f"{residual_bound:.4f}: {n_clipped} entries moved in "
+              f"{n_cells_clipped} cells")
+    else:
+        response_scale = None
+
+    if y_col is not None:
+        bad = ~np.isfinite(df[y_col].to_numpy(dtype=float))
+        n_cells_nonfinite_response = int(bad.sum())
+        if n_cells_nonfinite_response:
+            print(f"  WARNING: {n_cells_nonfinite_response} cells with a "
+                  f"non-finite response dropped")
+            df = df.loc[~bad].copy()
+            df[tissue_column] = df[tissue_column].cat.remove_unused_categories()
+            if nested:
+                df[vc_column] = df[vc_column].cat.remove_unused_categories()
+
+    n_cells = int(len(df))
+    n_fov = int(df[fov_col].nunique())
+    n_patients = int(df[vc_column].nunique()) if nested else nan
+    cells_per_fov = df.groupby(fov_column).size()
+
+    result = {
+        'layer': layer_name,
+        'dataset': dataset_name,
+        'technology': technology,
+        # Model comparison (from the ML fit)
+        'aic_no_fov': nan, 'bic_no_fov': nan,
+        'aic_with_fov': nan, 'bic_with_fov': nan,
+        'aic_melm': nan, 'bic_melm': nan,
+        'delta_bic': nan,
+        'lrt_pvalue': nan,
+        # Variance estimates
+        'var_random_intercept_ml': nan,
+        'var_random_intercept_reml': nan,
+        'var_ci_lower': nan, 'var_ci_upper': nan,
+        'ci_method': 'none',
+        # Drift (REML intercepts against the FOV index, and the identifier)
+        'drift_pearson_r': nan, 'drift_pearson_p': nan,
+        'drift_slope': nan, 'drift_slope_se': nan,
+        'drift_axis': 'rank',
+        'drift_response': 'random_intercept',
+        'drift_pearson_r_fovid': nan, 'drift_pearson_p_fovid': nan,
+        'drift_slope_fovid': nan, 'drift_slope_se_fovid': nan,
+        'n_nonfinite_intercepts': 0,
+        # Response
+        'response_is_library_size': bool(gate['n_neg_rowsum'] == 0
+                                         and gate['n_nonfinite_rowsum'] == 0),
+        'response_scale': response_scale,
+        'response_sd': nan,
+        # Deprecated, kept for one release: True iff the class is constant_sum.
+        'response_degenerate': response_class == 'constant_sum',
+        'lrt_reference': LRT_REFERENCE,
+        'vc_column': vc_column if vc_column else '',
+        'var_vc_reml': nan,
+        'model_structure': f'fov_in_{vc_column}' if nested else 'fov',
+        'fixed_effect_column': tissue_column,
+        # Class gate
+        'response_class': response_class,
+        'response': gate['response'],
+        'fit_status': FIT_STATUS_CONSTANT,
+        'rowsum_median': gate['rowsum_median'],
+        'rowsum_rel_spread': gate['rowsum_rel_spread'],
+        'share_within_tol': gate['share_within_tol'],
+        'n_zero_rowsum': gate['n_zero_rowsum'],
+        'n_neg_rowsum': gate['n_neg_rowsum'],
+        'n_nonfinite_rowsum': gate['n_nonfinite_rowsum'],
+        'class_name_check': gate['class_name_check'],
+        # Design
+        'n_cells': n_cells,
+        'n_fov': n_fov,
+        'n_patients': n_patients,
+        'n_genes': n_genes,
+        'n_cells_dropped_missing_labels': int(n_cells_dropped),
+        'n_fovs_dropped': int(n_fovs_dropped),
+        'n_cells_nonfinite_response': n_cells_nonfinite_response,
+        # Fits
+        'converged_ml': nan, 'converged_reml': nan,
+        'sigma2_ml': nan, 'sigma2_reml': nan,
+        'icc_reml': nan, 'icc_patient_reml': nan,
+        'icc_ci_lower': nan, 'icc_ci_upper': nan,
+        'icc_patient_ci_lower': nan, 'icc_patient_ci_upper': nan,
+        'tau2_at_boundary': nan,
+        'lrt_statistic': nan,
+        'lrt_zero_tol': LRT_ZERO_TOL,
+        'log_n_cells': float(np.log(n_cells)) if n_cells > 0 else nan,
+        'bic_convention': BIC_CONVENTION,
+        'n_boot_ci': int(n_boot_ci),
+        'n_boot_ok': 0, 'n_boot_failed': 0,
+        'bias_shift_pct': nan,
+        'shrinkage_factor': nan,
+        'residual_bound': residual_bound,
+        'n_clipped': n_clipped,
+        'n_cells_clipped': n_cells_clipped,
+        'resp_extreme_share': nan,
+        'drift_note': '',
+        'code_version': code_version,
+        # Non-scalar entries
+        'model_no_fov': None,
+        'model_with_fov': None,
+        'mixedlm_model_ml': None,
+        'mixedlm_model_reml': None,
+        'random_effects_mixedlm_model_random_intercept': None,
+        'bootstrap_draws': None,
+    }
+
+    def _finish_intercepts(re_df):
+        re_df['layer'] = layer_name
+        re_df['dataset'] = dataset_name
+        re_df['response_class'] = response_class
+        re_df['fit_status'] = result['fit_status']
+        re_df['n_cells'] = re_df['fov'].map(cells_per_fov).astype('Int64')
+        return re_df
+
+    # ---- Constant-sum layer: no response, no fit ----
+    if response_class == 'constant_sum':
+        print(f"  Constant library size by construction: the FOV models are "
+              f"not defined; no model is fitted.")
+        per_fov = (df.groupby(fov_column, observed=True)[vc_column].first()
+                   if nested else None)
+        re_df = pd.DataFrame({'fov': np.sort(df[fov_column].unique())})
+        re_df['random_intercept'] = nan
+        if nested:
+            re_df[vc_column] = re_df['fov'].map(per_fov).astype(str)
+            re_df[f'{vc_column}_intercept'] = nan
+        re_df['relative_bias'] = nan
+        re_df = _finish_intercepts(re_df)
+        re_df['shrinkage'] = nan
+        result['random_effects_mixedlm_model_random_intercept'] = re_df
+        return result
+
     formula = f"{y_col} ~ C({tissue_column})"
+    result['response_sd'] = float(np.nanstd(df[y_col].to_numpy(dtype=float)))
+    if response_class == 'pearson_residual':
+        result['resp_extreme_share'] = _extreme_share(df[y_col], df[tissue_column])
 
     # ---- Model 1: OLS with tissue only (Equation 1) ----
     print(f"  Fitting OLS: {formula}")
     model_ols = smf.ols(formula=formula, data=df).fit()
 
-    # ---- Model 2: OLS with tissue + FOV as fixed effect (diagnostic) ----
-    formula_fov = f"{y_col} ~ C({tissue_column}) + C({fov_col})"
-    print(f"  Fitting OLS: {formula_fov}")
-    model_ols_fov = smf.ols(formula=formula_fov, data=df).fit()
+    # ---- Model 2: OLS with tissue + FOV as fixed effect (diagnostic, on request) ----
+    model_ols_fov = None
+    aic_ols_fov, bic_ols_fov = nan, nan
+    if diagnostic_fov_ols:
+        formula_fov = f"{y_col} ~ C({tissue_column}) + C({fov_col})"
+        print(f"  Fitting OLS: {formula_fov}")
+        model_ols_fov = smf.ols(formula=formula_fov, data=df).fit()
+        aic_ols_fov, bic_ols_fov = model_ols_fov.aic, model_ols_fov.bic
 
     # ---- Model 3a: MELM with ML (for BIC/AIC/LRT model comparison) ----
     def _fit_melm(reml, vc=vc_formula):
         return smf.mixedlm(
             formula=formula, groups=df[group_col], data=df, re_formula='~1',
             vc_formula=vc,
-        ).fit(method=["powell"], reml=reml)
+        ).fit(method=["powell"], reml=reml, maxiter=200)
 
     model_desc = (f"(1|{vc_column}) + (1|{vc_column}:{fov_col})" if nested
                   else f"(1|{fov_col})")
     print(f"  Fitting MELM (ML): {formula} + {model_desc}")
     model_melm_ml = _fit_melm(reml=False)
 
-    # ---- Model 3b: MELM with REML (for unbiased intercept extraction) ----
+    # ---- Model 3b: MELM with REML (variance components and intercepts) ----
     print(f"  Fitting MELM (REML): {formula} + {model_desc}")
     model_melm_reml = _fit_melm(reml=True)
 
@@ -257,69 +615,143 @@ def evaluate_batch_effect_single_layer(
     else:
         model_no_fov = model_ols
 
-    # ---- Compute AIC and BIC from ML fit (for model comparison) ----
-    aic_ols, bic_ols = model_no_fov.aic, model_no_fov.bic
-    aic_ols_fov, bic_ols_fov = model_ols_fov.aic, model_ols_fov.bic
+    converged_ml = bool(model_melm_ml.converged)
+    converged_reml = bool(model_melm_reml.converged)
+    if not (converged_ml and converged_reml):
+        print(f"  WARNING: the optimizer did not converge "
+              f"(ML: {converged_ml}, REML: {converged_reml}); the statistics "
+              f"are kept and the row is flagged.")
+    result['fit_status'] = (FIT_STATUS_FITTED if converged_ml and converged_reml
+                            else FIT_STATUS_NOT_CONVERGED)
+
+    # ---- AIC and BIC from the ML fit (for model comparison) ----
+    # OLS.aic and OLS.bic count the mean parameters only, MixedLM counts the
+    # residual variance too: dk_params=1 puts both criteria on one convention,
+    # so that delta_bic = Lambda - log(n_cells).
+    if nested:
+        aic_ols, bic_ols = model_no_fov.aic, model_no_fov.bic
+    else:
+        aic_ols = model_ols.info_criteria('aic', dk_params=1)
+        bic_ols = model_ols.info_criteria('bic', dk_params=1)
     aic_melm, bic_melm = model_melm_ml.aic, model_melm_ml.bic
 
     print(f"  Without FOV:      AIC = {aic_ols:.1f}, BIC = {bic_ols:.1f}")
-    print(f"  OLS (tissue+FOV): AIC = {aic_ols_fov:.1f}, BIC = {bic_ols_fov:.1f}")
+    if diagnostic_fov_ols:
+        print(f"  OLS (tissue+FOV): AIC = {aic_ols_fov:.1f}, BIC = {bic_ols_fov:.1f}")
     print(f"  MELM ML:          AIC = {aic_melm:.1f}, BIC = {bic_melm:.1f}")
 
     # ---- LRT p-value: without FOV vs MELM-ML (Equation 3) ----
     # One variance component, the FOV's, is tested in both designs.
+    lr_stat = 2 * (model_melm_ml.llf - model_no_fov.llf)
     p_value = lrt_pvalue(model_no_fov, model_melm_ml, n_vc=1)
-    print(f"  LRT p-value (FOV variance): {p_value:.4e}")
+    print(f"  LRT statistic = {lr_stat:.6g}, p-value (FOV variance): {p_value:.4e}")
 
-    # ---- Extract random intercepts from REML fit (Equation 4) ----
-    # Using REML for intercepts because ML underestimates variance components,
-    # which biases the per-FOV random intercepts used in visualization and drift.
+    # ---- Random intercepts from the REML fit (Equation 4) ----
     re_df = _fov_random_effects(model_melm_reml, vc_column if nested else None)
-    if use_log and response_is_library_size:
+    if response_class == 'library_size':
         re_df['relative_bias'] = np.exp(re_df['random_intercept']) - 1
     else:
-        re_df['relative_bias'] = np.nan
-    re_df['layer'] = layer_name
-    re_df['dataset'] = dataset_name
+        re_df['relative_bias'] = nan
+    re_df = _finish_intercepts(re_df)
 
     # ---- Variance estimates from both fits ----
     # tau^2 is always the FOV variance; with nesting it is the variance of the
     # FOV component and the group variance is the patient's.
-    var_vc_reml = np.nan
+    var_vc_reml = nan
     if nested:
-        var_hat_ml = model_melm_ml.vcomp[0]
-        var_hat_reml = model_melm_reml.vcomp[0]
-        var_vc_reml = model_melm_reml.cov_re.iloc[0, 0]
+        var_hat_ml = float(model_melm_ml.vcomp[0])
+        var_hat_reml = float(model_melm_reml.vcomp[0])
+        var_vc_reml = float(model_melm_reml.cov_re.iloc[0, 0])
     else:
-        var_hat_ml = model_melm_ml.cov_re.iloc[0, 0]
-        var_hat_reml = model_melm_reml.cov_re.iloc[0, 0]
+        var_hat_ml = float(model_melm_ml.cov_re.iloc[0, 0])
+        var_hat_reml = float(model_melm_reml.cov_re.iloc[0, 0])
+    sigma2_ml = float(model_melm_ml.scale)
+    sigma2_reml = float(model_melm_reml.scale)
 
-    print(f"  Var(tau_fov^2) ML   = {var_hat_ml:.6f}")
-    print(f"  Var(tau_fov^2) REML = {var_hat_reml:.6f}")
+    # FOV variance share (intraclass correlation). Nested: the core share,
+    # with the patient share beside it.
+    icc_patient_reml = nan
     if nested:
-        print(f"  Var({vc_column}) REML = {var_vc_reml:.6f}")
+        total = var_hat_reml + var_vc_reml + sigma2_reml
+        icc_reml = var_hat_reml / total
+        icc_patient_reml = var_vc_reml / total
+    else:
+        icc_reml = var_hat_reml / (var_hat_reml + sigma2_reml)
+    tau2_at_boundary = bool(var_hat_reml < BOUNDARY_TAU2_FRACTION * sigma2_reml)
 
-    # ---- Bootstrap CI for tau-squared (replaces chi-squared, Equation 5) ----
-    print(f"  Computing bootstrap CI for tau^2 ({n_boot_ci} iterations)...")
-    var_ci = bootstrap_var_ci(
-        df, formula, group_col, n_boot=n_boot_ci, alpha=0.05, seed=42,
-        n_jobs=n_jobs, scheme=ci_scheme, vc_formula=vc_formula,
-        nested_col=fov_col if nested else None,
+    # Shrinkage of the random intercept of FOV j towards zero:
+    # n_j tau2 / (n_j tau2 + sigma2), n_j the cells of the FOV in the model.
+    # Nested: the same formula with the FOV component, an approximation that
+    # ignores the patient intercept estimated jointly with it.
+    n_j = re_df['n_cells'].astype(float)
+    re_df['shrinkage'] = n_j * var_hat_reml / (n_j * var_hat_reml + sigma2_reml)
+    shrinkage_factor = float(np.nanmedian(re_df['shrinkage'].to_numpy(dtype=float)))
+
+    print(f"  Var(tau_fov^2) ML   = {var_hat_ml:.6g}")
+    print(f"  Var(tau_fov^2) REML = {var_hat_reml:.6g}")
+    print(f"  sigma^2 REML        = {sigma2_reml:.6g}")
+    print(f"  FOV variance share  = {icc_reml:.6f}")
+    if nested:
+        print(f"  Var({vc_column}) REML = {var_vc_reml:.6g} "
+              f"(share {icc_patient_reml:.6f})")
+
+    result.update({
+        'aic_no_fov': aic_ols, 'bic_no_fov': bic_ols,
+        'aic_with_fov': aic_ols_fov, 'bic_with_fov': bic_ols_fov,
+        'aic_melm': aic_melm, 'bic_melm': bic_melm,
+        'delta_bic': bic_ols - bic_melm,
+        'lrt_pvalue': p_value,
+        'lrt_statistic': max(float(lr_stat), 0.0),
+        'var_random_intercept_ml': var_hat_ml,
+        'var_random_intercept_reml': var_hat_reml,
+        'var_vc_reml': var_vc_reml,
+        'converged_ml': converged_ml, 'converged_reml': converged_reml,
+        'sigma2_ml': sigma2_ml, 'sigma2_reml': sigma2_reml,
+        'icc_reml': icc_reml, 'icc_patient_reml': icc_patient_reml,
+        'tau2_at_boundary': tau2_at_boundary,
+        'shrinkage_factor': shrinkage_factor,
+    })
+
+    # ---- Model entries of the result: light by default ----
+    if save_models == 'full':
+        result.update({'model_no_fov': model_no_fov,
+                       'model_with_fov': model_ols_fov,
+                       'mixedlm_model_ml': model_melm_ml,
+                       'mixedlm_model_reml': model_melm_reml})
+    else:
+        result.update({'model_no_fov': _light_model(model_no_fov),
+                       'model_with_fov': _light_model(model_ols_fov),
+                       'mixedlm_model_ml': _light_model(model_melm_ml),
+                       'mixedlm_model_reml': _light_model(model_melm_reml)})
+        del model_ols, model_ols_fov, model_melm_ml, model_melm_reml, model_no_fov
+        gc.collect()
+
+    # ---- Cluster bootstrap: interval of tau^2 and of the share ----
+    if n_boot_ci and n_boot_ci > 0:
+        print(f"  Computing bootstrap CI for tau^2 ({n_boot_ci} iterations)...")
+    else:
+        print("  n_boot_ci = 0: preview mode, no bootstrap interval")
+    boot = bootstrap_var_ci(
+        df.drop(columns=['_pos']), formula, group_col, n_boot=n_boot_ci,
+        alpha=0.05, seed=42, n_jobs=n_jobs, scheme=ci_scheme,
+        vc_formula=vc_formula, nested_col=fov_col if nested else None,
     )
-    print(f"  Bootstrap CI = [{var_ci[0]:.6f}, {var_ci[1]:.6f}]")
+    result['bootstrap_draws'] = boot.pop('draws')
+    result.update(boot)
+    result['ci_method'] = (f'bootstrap_{ci_scheme}'
+                           if n_boot_ci and n_boot_ci > 0 else 'none')
+    if result['ci_method'] != 'none':
+        print(f"  Bootstrap CI tau^2 = [{result['var_ci_lower']:.6g}, "
+              f"{result['var_ci_upper']:.6g}], share = "
+              f"[{result['icc_ci_lower']:.6f}, {result['icc_ci_upper']:.6f}] "
+              f"({result['n_boot_ok']} draws, {result['n_boot_failed']} failed)")
 
-    # ---- Drift regression: REML intercepts vs FOV acquisition index ----
-    # Drift response: exp(u) - 1 for library-size layers, u otherwise.
-    # Both the rank and the FOV-identifier axis are reported.
-    from scipy.stats import linregress
-
+    # ---- Drift regression: REML intercepts u_j against the FOV index ----
+    # The FOV index (rank of the FOV among the FOVs sorted by identifier) is
+    # the primary axis; the identifier itself is reported as a second set of
+    # columns.
     re_sorted = re_df.sort_values('fov')
-    if use_log and response_is_library_size:
-        intercepts = re_sorted['relative_bias'].to_numpy(dtype=float)
-        drift_response = 'relative_bias'
-    else:
-        intercepts = re_sorted['random_intercept'].to_numpy(dtype=float)
-        drift_response = 'random_intercept'
+    intercepts = re_sorted['random_intercept'].to_numpy(dtype=float)
     axis_rank = np.arange(len(re_sorted), dtype=float)
     axis_id = re_sorted['fov'].to_numpy(dtype=float)
 
@@ -332,73 +764,92 @@ def evaluate_batch_effect_single_layer(
     def _drift(x):
         m = finite & np.isfinite(x)
         if m.sum() <= 2 or np.std(intercepts[m]) == 0 or np.std(x[m]) == 0:
-            return (np.nan,) * 4
+            return (nan,) * 4
         res = linregress(x[m], intercepts[m])
         return res.rvalue, res.pvalue, res.slope, res.stderr
 
     drift_r, drift_p, drift_slope, drift_se = _drift(axis_rank)
     drift_r_id, drift_p_id, drift_slope_id, drift_se_id = _drift(axis_id)
 
-    if not response_is_library_size:
-        print(f"  Drift on '{layer_name}': computed on the residual response; "
-              f"NOT a library-size drift and reported as undefined.")
+    # End-to-end bias shift: the fitted difference between the last and the
+    # first FOV, as a relative change of library size. Not formed on a
+    # residual response.
+    bias_shift_pct = nan
+    if response_class == 'library_size' and np.isfinite(drift_slope):
+        bias_shift_pct = float(100.0 * (np.exp((n_fov - 1) * abs(drift_slope)) - 1.0))
 
-    print(f"  Drift (rank axis, on {drift_response}): r = {drift_r:.4f}, "
+    drift_note = ''
+    if nested and var_hat_reml > 0 and \
+            var_vc_reml / var_hat_reml > DRIFT_NOTE_PATIENT_FRACTION:
+        drift_note = DRIFT_NOTE_TEXT
+
+    print(f"  Drift (FOV index, on u_j): r = {drift_r:.4f}, "
           f"p = {drift_p:.4e}, slope = {drift_slope:.6g} +/- {drift_se:.3g}")
+    if response_class == 'library_size':
+        print(f"  End-to-end bias shift over {n_fov} FOVs = {bias_shift_pct:.2f} %")
 
-    return {
-        'layer': layer_name,
-        'dataset': dataset_name,
-        'technology': technology,
-        # Model comparison (from ML fit)
-        'aic_no_fov': aic_ols,
-        'bic_no_fov': bic_ols,
-        'aic_with_fov': aic_ols_fov,
-        'bic_with_fov': bic_ols_fov,
-        'aic_mixedlm_random_intercept': aic_melm,
-        'bic_mixedlm_random_intercept': bic_melm,
-        'pvalue_ols_no_fov_vs_mixedlm_random_intercept': p_value,
-        # Model objects
-        'model_no_fov': model_no_fov,
-        'model_with_fov': model_ols_fov,
-        'mixedlm_model_ml': model_melm_ml,
-        'mixedlm_model_reml': model_melm_reml,
-        # Variance estimates
-        'var_mixedlm_ml': var_hat_ml,
-        'var_mixedlm_reml': var_hat_reml,
-        'var_ci_lower': var_ci[0],
-        'var_ci_upper': var_ci[1],
-        'ci_method': f'bootstrap_{ci_scheme}',
-        'n_boot_ci': n_boot_ci,
-        'vc_column': vc_column if vc_column else '',
-        'var_vc_reml': var_vc_reml,
-        # Random intercepts (from REML fit)
-        'random_effects_mixedlm_model_random_intercept': re_df,
-        # Drift analysis (from REML intercepts)
-        'drift_pearson_r': drift_r,
-        'drift_pearson_p': drift_p,
-        'drift_slope': drift_slope,
-        'drift_slope_se': drift_se,
-        'drift_axis': 'rank',
-        'drift_response': drift_response,
-        'drift_pearson_r_fovid': drift_r_id,
-        'drift_pearson_p_fovid': drift_p_id,
-        'drift_slope_fovid': drift_slope_id,
-        'drift_slope_se_fovid': drift_se_id,
+    result.update({
+        'drift_pearson_r': drift_r, 'drift_pearson_p': drift_p,
+        'drift_slope': drift_slope, 'drift_slope_se': drift_se,
+        'drift_pearson_r_fovid': drift_r_id, 'drift_pearson_p_fovid': drift_p_id,
+        'drift_slope_fovid': drift_slope_id, 'drift_slope_se_fovid': drift_se_id,
         'n_nonfinite_intercepts': n_nonfinite,
-        # Interpretability flags. See the response classification above.
-        'response_is_library_size': response_is_library_size,
-        'response_scale': 'log1p' if use_log else 'linear',
-        'response_sd': float(np.nanstd(df[y_col].to_numpy(dtype=float))),
-        # Relative test: the response has no variance to model.
-        'response_degenerate': bool(
-            np.nanstd(df[y_col].to_numpy(dtype=float))
-            / max(abs(float(np.nanmean(df[y_col].to_numpy(dtype=float)))), 1e-12)
-            < 1e-6),
-        'lrt_reference': '0.5*chi2_1+0.5*chi2_0',
-        'model_structure': f'fov_in_{vc_column}' if nested else 'fov',
-        'fixed_effect_column': tissue_column,
-    }
+        'bias_shift_pct': bias_shift_pct,
+        'drift_note': drift_note,
+    })
+    re_df['fit_status'] = result['fit_status']
+    result['random_effects_mixedlm_model_random_intercept'] = re_df
+    return result
+
+
+def _checkpoint_reusable(row, code_version, n_boot_ci, ci_scheme, vc_column,
+                         fixed_effect_column):
+    """
+    Whether a per-layer checkpoint can stand in for a recomputation: it was
+    written by the running code version, with the same number of bootstrap
+    draws, the same resampling scheme, the same nesting column and the same
+    fixed effect. Returns (reusable, reason).
+
+    The version stamp alone would let a preview without intervals
+    (n_boot_ci = 0), or a run with another design, pass for the run that is
+    asked for.
+    """
+    def text(value):
+        return '' if value is None or (isinstance(value, float) and np.isnan(value)) \
+            else str(value)
+
+    version = row.get('code_version')
+    if not isinstance(version, str) or version != code_version:
+        return False, f"code version {version!r}, not {code_version!r}"
+    try:
+        boot = int(float(row.get('n_boot_ci')))
+    except (TypeError, ValueError):
+        return False, "no n_boot_ci in the checkpoint"
+    if boot != int(n_boot_ci):
+        return False, f"n_boot_ci {boot}, not {int(n_boot_ci)}"
+    if text(row.get('vc_column')) != text(vc_column):
+        return False, (f"vc_column {text(row.get('vc_column'))!r}, "
+                       f"not {text(vc_column)!r}")
+    if text(row.get('fixed_effect_column')) != text(fixed_effect_column):
+        return False, (f"fixed effect {text(row.get('fixed_effect_column'))!r}, "
+                       f"not {text(fixed_effect_column)!r}")
+    method = text(row.get('ci_method'))
+    if method.startswith('bootstrap_') and method != f'bootstrap_{ci_scheme}':
+        return False, f"interval {method}, not bootstrap_{ci_scheme}"
+    return True, ''
+
+
+# Entries of the result dictionary that are objects, not columns of the row.
+NON_SCALAR_KEYS = (
+    'model_no_fov', 'model_with_fov', 'mixedlm_model_ml', 'mixedlm_model_reml',
+    'random_effects_mixedlm_model_random_intercept', 'bootstrap_draws',
+)
+
+
+def _summary_row(result):
+    """The summary row of a layer: every scalar entry of its result."""
+    return {k: v for k, v in result.items()
+            if k not in NON_SCALAR_KEYS and (np.isscalar(v) or v is None)}
 
 
 def _fov_random_effects(model, vc_column=None):
@@ -665,6 +1116,7 @@ def run_batch_effect_pipeline(
     n_jobs=None, ci_scheme="cluster",
     he_alignment_path=None, pixel_size=0.2125, n_boot_ci=200,
     vc_column=None, checkpoint_dir=None, fixed_effect_column=None,
+    diagnostic_fov_ols=False, save_models='light',
 ):
     """
     Run the full batch effect evaluation across all normalization layers.
@@ -674,12 +1126,15 @@ def run_batch_effect_pipeline(
     2. Load tissue annotations
     3. Compute FOV and tissue summaries from raw data
     4. For each normalization layer:
-       a. Load the normalized expression matrix
-       b. Fit OLS and MELM (ML for comparison, REML for intercepts)
-       c. Compute bootstrap CI for tau-squared
-       d. Extract statistics and random intercepts
-       e. Unload to free memory
-    5. Save all outputs
+       a. Load the normalized expression matrix (float64 row sums stored)
+       b. Assign the layer to its response class; a constant-sum layer is
+          written as not applicable without a fit
+       c. Fit OLS and MELM (ML for comparison, REML for the variance
+          components and the intercepts)
+       d. Compute the bootstrap intervals of tau-squared and of the share
+       e. Extract statistics and random intercepts
+       f. Unload to free memory
+    5. Save all outputs: one summary row per layer, failed layers included
 
     Parameters
     ----------
@@ -696,7 +1151,8 @@ def run_batch_effect_pipeline(
     dataset_name : str, optional
         Name for the dataset. If None, inferred from the zarr filename.
     use_log : bool, optional
-        Whether to log-transform library sizes before modelling (default True).
+        Accepted and ignored by the per-layer evaluation (the class of a layer
+        decides its transform); still used by the row/column drift comparison.
     metadata_csv : str, optional
         Path to the enriched metadata CSV (produced by assign_fov.py).
         If provided, FOV identifiers are loaded from this file.
@@ -714,6 +1170,10 @@ def run_batch_effect_pipeline(
         obs column used as the fixed effect instead of the tissue
         annotation (e.g. 'location' for the TMA's primary, metastasis and
         normal cores).
+    diagnostic_fov_ols : bool, optional
+        Also fit the OLS with tissue plus FOV dummies (default False).
+    save_models : {'light', 'full'}
+        Content of the per-layer checkpoint pickle and of the models file.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -863,6 +1323,10 @@ def run_batch_effect_pipeline(
     print(f"Per-layer checkpoint directory: {checkpoint_dir}")
 
     # ---- Process each normalization layer ----
+    code_version = _code_version()
+    print(f"Code version: {code_version} (BATCH_EFFECT_VERSION "
+          f"{BATCH_EFFECT_VERSION}); models saved: {save_models}")
+
     all_results = {}
     all_random_intercepts = []
     summary_rows = []
@@ -876,20 +1340,45 @@ def run_batch_effect_pipeline(
         ckpt_re      = os.path.join(checkpoint_dir, f"{dataset_name}_{layer_name}_random_intercepts.csv")
         ckpt_model   = os.path.join(checkpoint_dir, f"{dataset_name}_{layer_name}_model.pkl")
 
-        # Resume: skip layers that already have a complete checkpoint
+        # Resume: reuse a complete checkpoint only when it was written by the
+        # running code version with the same settings (bootstrap draws,
+        # scheme, nesting column, fixed effect); otherwise the layer is
+        # recomputed and its three checkpoint files are overwritten.
         if (os.path.exists(ckpt_summary)
                 and os.path.exists(ckpt_re)
                 and os.path.exists(ckpt_model)):
-            print(f"  Checkpoint found for {layer_name}, loading and skipping recomputation.")
-            summary_rows.append(pd.read_csv(ckpt_summary).iloc[0].to_dict())
-            all_random_intercepts.append(pd.read_csv(ckpt_re))
-            with open(ckpt_model, 'rb') as f:
-                all_results[layer_name] = pickle.load(f)
-            continue
+            try:
+                ckpt_row = pd.read_csv(
+                    ckpt_summary, dtype={'code_version': str}).iloc[0].to_dict()
+                reusable, why = _checkpoint_reusable(
+                    ckpt_row, code_version, n_boot_ci, ci_scheme, vc_column,
+                    tissue_column)
+                if reusable:
+                    ckpt_ints = pd.read_csv(ckpt_re)
+                    with open(ckpt_model, 'rb') as f:
+                        ckpt_result = pickle.load(f)
+                    print(f"  Checkpoint of code version {code_version} found "
+                          f"for {layer_name}, loading and skipping recomputation.")
+                    summary_rows.append(ckpt_row)
+                    all_random_intercepts.append(ckpt_ints)
+                    all_results[layer_name] = ckpt_result
+                    continue
+                print(f"  Checkpoint found for {layer_name} but not reused "
+                      f"({why}): recomputing.")
+            except Exception as e:
+                print(f"  Checkpoint of {layer_name} could not be read "
+                      f"({type(e).__name__}: {e}): recomputing.")
 
+        gate = None
         try:
-            # Load layer into memory
+            # Load layer into memory (stores the float64 row sums in obs)
             load_layer_into_spatialdata(sd_obj, layer_name, norm_map)
+
+            # Class of the layer, before any fit
+            tbl = sd_obj.tables['filtered']
+            gate = classify_layer_response(
+                tbl.obs[f'rowsum64__{layer_name}'].to_numpy(dtype=np.float64),
+                layer_name, tbl.n_obs)
 
             # Run evaluation
             result = evaluate_batch_effect_single_layer(
@@ -897,56 +1386,28 @@ def run_batch_effect_pipeline(
                 use_log=use_log, n_boot_ci=n_boot_ci,
                 vc_column=vc_column, n_jobs=n_jobs, ci_scheme=ci_scheme,
                 tissue_column=tissue_column,
+                diagnostic_fov_ols=diagnostic_fov_ols,
+                save_models=save_models, gate=gate,
+                code_version=code_version,
             )
 
             re_layer = result['random_effects_mixedlm_model_random_intercept']
-
-            summary_row = {
-                'layer': result['layer'],
-                'dataset': result['dataset'],
-                'technology': result['technology'],
-                'aic_no_fov': result['aic_no_fov'],
-                'bic_no_fov': result['bic_no_fov'],
-                'aic_with_fov': result['aic_with_fov'],
-                'bic_with_fov': result['bic_with_fov'],
-                'aic_melm': result['aic_mixedlm_random_intercept'],
-                'bic_melm': result['bic_mixedlm_random_intercept'],
-                'delta_bic': result['bic_no_fov'] - result['bic_mixedlm_random_intercept'],
-                'lrt_pvalue': result['pvalue_ols_no_fov_vs_mixedlm_random_intercept'],
-                'var_random_intercept_ml': result['var_mixedlm_ml'],
-                'var_random_intercept_reml': result['var_mixedlm_reml'],
-                'var_ci_lower': result['var_ci_lower'],
-                'var_ci_upper': result['var_ci_upper'],
-                'ci_method': result['ci_method'],
-                'drift_pearson_r': result['drift_pearson_r'],
-                'drift_pearson_p': result['drift_pearson_p'],
-                'drift_slope': result['drift_slope'],
-                'drift_slope_se': result.get('drift_slope_se', np.nan),
-                'drift_axis': result.get('drift_axis', 'rank'),
-                'drift_response': result.get('drift_response', 'relative_bias'),
-                'drift_pearson_r_fovid': result.get('drift_pearson_r_fovid', np.nan),
-                'drift_pearson_p_fovid': result.get('drift_pearson_p_fovid', np.nan),
-                'drift_slope_fovid': result.get('drift_slope_fovid', np.nan),
-                'drift_slope_se_fovid': result.get('drift_slope_se_fovid', np.nan),
-                'n_nonfinite_intercepts': result.get('n_nonfinite_intercepts', 0),
-                'response_is_library_size': result.get('response_is_library_size', True),
-                'response_scale': result.get('response_scale', 'log1p'),
-                'response_sd': result.get('response_sd', np.nan),
-                'response_degenerate': result.get('response_degenerate', False),
-                'lrt_reference': result.get('lrt_reference', ''),
-                'vc_column': result.get('vc_column', ''),
-                'var_vc_reml': result.get('var_vc_reml', np.nan),
-                'model_structure': result.get('model_structure', 'fov'),
-                'fixed_effect_column': result.get('fixed_effect_column', ''),
-            }
+            summary_row = _summary_row(result)
 
             # Write the per-layer checkpoint immediately, before moving on.
             # This is the unit of resumable work: a layer that gets here is
-            # never recomputed on a subsequent restart.
-            pd.DataFrame([summary_row]).to_csv(ckpt_summary, index=False)
-            re_layer.to_csv(ckpt_re, index=False)
-            with open(ckpt_model, 'wb') as f:
+            # not recomputed on a restart of the same code version. Each file
+            # is written under a temporary name and renamed, and the summary,
+            # which carries the version stamp, goes last: a job killed half
+            # way leaves no truncated file under a final name and no summary
+            # of the new version beside files of an old one.
+            with open(ckpt_model + '.tmp', 'wb') as f:
                 pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(ckpt_model + '.tmp', ckpt_model)
+            re_layer.to_csv(ckpt_re + '.tmp', index=False)
+            os.replace(ckpt_re + '.tmp', ckpt_re)
+            pd.DataFrame([summary_row]).to_csv(ckpt_summary + '.tmp', index=False)
+            os.replace(ckpt_summary + '.tmp', ckpt_summary)
             print(f"  Checkpoint written for {layer_name}")
 
             all_results[layer_name] = result
@@ -957,7 +1418,17 @@ def run_batch_effect_pipeline(
             unload_layer(sd_obj, layer_name)
 
         except Exception as e:
-            print(f"FAILED processing layer {layer_name}: {e}")
+            # A failed layer keeps a row: fit_status names the error, every
+            # statistic is missing and no checkpoint is written.
+            print(f"FAILED processing layer {layer_name}: {type(e).__name__}: {e}")
+            traceback.print_exc()
+            summary_rows.append({
+                'layer': layer_name, 'dataset': dataset_name,
+                'technology': technology,
+                'response_class': gate['response_class'] if gate else '',
+                'fit_status': f'failed: {type(e).__name__}: {e}',
+                'code_version': code_version,
+            })
             unload_layer(sd_obj, layer_name)
             continue
 
@@ -966,8 +1437,14 @@ def run_batch_effect_pipeline(
     print("Saving outputs...")
     print(f"{'='*60}")
 
-    # 1. Summary CSV
+    # 1. Summary CSV: one row per layer of norm_map. The columns follow the
+    #    order of a complete row, so a failed layer listed first does not
+    #    reorder them.
     summary_df = pd.DataFrame(summary_rows)
+    if summary_rows:
+        full_cols = list(max(summary_rows, key=len).keys())
+        summary_df = summary_df[full_cols + [c for c in summary_df.columns
+                                             if c not in full_cols]]
     summary_path = os.path.join(output_dir, f"{dataset_name}_batch_effect_summary.csv")
     summary_df.to_csv(summary_path, index=False)
     print(f"Saved summary: {summary_path}")
@@ -979,11 +1456,27 @@ def run_batch_effect_pipeline(
         re_df.to_csv(re_path, index=False)
         print(f"Saved random intercepts: {re_path}")
 
-    # 3. Full model objects (pickle) for downstream inspection
+    # 3. Model pickle for downstream inspection: per layer, the result
+    #    dictionary with the models as saved (light: parameter tables,
+    #    cov_re, vcomp, scale, llf, converged, nobs; full: the statsmodels
+    #    results), the intercepts table and the bootstrap draws.
     models_path = os.path.join(output_dir, f"{dataset_name}_batch_effect_models.pkl")
     with open(models_path, 'wb') as f:
         pickle.dump(all_results, f, protocol=pickle.HIGHEST_PROTOCOL)
-    print(f"Saved models: {models_path}")
+    print(f"Saved models ({save_models}): {models_path}")
+
+    # 4. End-of-run table: every layer with its class and status
+    print(f"\n{'='*60}")
+    print("Layers, response class and fit status")
+    print(f"{'='*60}")
+    if len(summary_df):
+        table = summary_df.reindex(
+            columns=['layer', 'response_class', 'fit_status']).fillna('')
+        print(table.to_string(index=False))
+        n_failed = int(table['fit_status'].astype(str).str.startswith('failed').sum())
+        if n_failed:
+            print(f"WARNING: {n_failed} of {len(table)} layers failed; their "
+                  f"rows carry the error in fit_status.")
 
     print(f"\nBatch effect evaluation complete for {dataset_name}.")
 
@@ -1023,8 +1516,10 @@ def build_parser():
     p.add_argument("--pixel_size", type=float, default=0.2125,
                    help="Image pixel size in um (default 0.2125)")
     p.add_argument("--n_boot_ci", type=int, default=200,
-                   help="Number of bootstrap iterations for tau-squared CI "
-                        "(default 200)")
+                   help="Number of bootstrap iterations for the intervals of "
+                        "tau-squared and of the FOV variance share (default "
+                        "200). 0 is the preview mode: no bootstrap, intervals "
+                        "NaN, ci_method 'none'")
     p.add_argument("--n_jobs", type=int, default=None,
                    help="Parallel workers for the bootstrap. Pass task.cpus; "
                         "the default oversubscribes under SLURM.")
@@ -1034,7 +1529,18 @@ def build_parser():
                         "the default); 'within' resamples cells inside a fixed "
                         "FOV set (conditional interval, much narrower).")
     p.add_argument("--use_log", action="store_true", default=True,
-                   help="Log-transform library sizes before modelling")
+                   help="Accepted for backward compatibility and ignored by "
+                        "the per-layer evaluation: the class of a layer "
+                        "decides its transform")
+    p.add_argument("--diagnostic_fov_ols", action="store_true", default=False,
+                   help="Also fit the OLS with tissue plus FOV dummies "
+                        "(diagnostic; aic_with_fov, bic_with_fov)")
+    p.add_argument("--save_models", choices=["light", "full"], default="light",
+                   help="What the per-layer checkpoint and the models file "
+                        "hold: 'light' (default) the parameter tables, cov_re, "
+                        "vcomp, scale, llf, converged, nobs, the intercepts "
+                        "and the bootstrap draws; 'full' the statsmodels "
+                        "results objects")
     p.add_argument("--vc_column", default=None,
                    help="Column in obs that FOVs are nested in (e.g. "
                         "'patient' for a TMA). It becomes the grouping factor "
@@ -1071,6 +1577,8 @@ def main():
         fixed_effect_column=args.fixed_effect_column,
         n_jobs=args.n_jobs,
         ci_scheme=args.ci_scheme,
+        diagnostic_fov_ols=args.diagnostic_fov_ols,
+        save_models=args.save_models,
     )
 
 

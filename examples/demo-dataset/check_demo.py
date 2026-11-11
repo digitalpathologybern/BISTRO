@@ -29,7 +29,9 @@ injected batch effect are reported as skipped.
 import argparse
 import glob
 import json
+import math
 import os
+import pickle
 import sys
 
 import numpy as np
@@ -192,11 +194,16 @@ def check_batch_effect(out_dir, gt, rep):
         return
 
     df = pd.read_csv(path)
+    check_layer_classes(df, rep)
+
     row = df[df["layer"] == REF_LAYER]
     if row.empty:
         rep.skip("Batch effect", f"no '{REF_LAYER}' layer in {path}")
         return
     row = row.iloc[0]
+
+    check_bic_convention(out_dir, row, rep)
+    check_bias_shift(row, gt, rep)
 
     injected = gt["batch_effect"]["realised_var_u_fov"]
 
@@ -245,7 +252,7 @@ def check_batch_effect(out_dir, gt, rep):
     lo, hi = float(row["var_ci_lower"]), float(row["var_ci_upper"])
     if np.isfinite(lo) and np.isfinite(hi):
         rep.info(
-            "Conditional bootstrap CI for tau^2",
+            "Cluster bootstrap CI for tau^2",
             f"[{lo:.5f}, {hi:.5f}] (FOV cluster resampling); "
             f"injected {injected:.5f} "
             f"{'inside' if lo <= injected <= hi else 'OUTSIDE'} the interval",
@@ -279,6 +286,129 @@ def check_batch_effect(out_dir, gt, rep):
             f"are shrunk slightly and share variance with the tissue term, so "
             f"exact equality is not expected)",
         )
+
+
+def check_layer_classes(df, rep):
+    """Every layer has a row with its response class and fit status: the
+    constant-sum layers are not fitted, scran and the raw counts are genuine
+    library sizes at 2,000 cells, and scTransform is modelled on its per-cell
+    mean residual."""
+    need = {"response_class", "fit_status", "response_scale", "icc_reml",
+            "delta_bic"}
+    missing = sorted(need - set(df.columns))
+    if missing:
+        rep.check("Batch-effect summary carries the layer classes", False,
+                  f"columns missing: {', '.join(missing)}")
+        return
+    by = df.drop_duplicates("layer").set_index("layer")
+
+    def has(layers):
+        return all(l in by.index for l in layers)
+
+    constant = ["cp100", "cp10k", "cpm"]
+    ok = has(constant) and all(
+        by.loc[l, "fit_status"] == "not_applicable_constant_library_size"
+        and pd.isna(by.loc[l, "delta_bic"]) for l in constant)
+    rep.check(
+        "Constant-sum layers (cp100, cp10k, cpm) are not fitted",
+        ok,
+        "; ".join(f"{l}: {by.loc[l, 'fit_status']}, delta_bic "
+                  f"{by.loc[l, 'delta_bic']}" for l in constant if l in by.index)
+        or "rows missing",
+    )
+
+    genuine = ["scran", REF_LAYER]
+    ok = has(genuine) and all(
+        by.loc[l, "response_class"] == "library_size" for l in genuine)
+    rep.check(
+        "scran and the raw counts are library-size layers",
+        ok,
+        "; ".join(f"{l}: {by.loc[l, 'response_class']}"
+                  for l in genuine if l in by.index) or "rows missing",
+    )
+
+    if "scTransform" in by.index:
+        r = by.loc["scTransform"]
+        icc = pd.to_numeric(r["icc_reml"], errors="coerce")
+        ok = (r["response_class"] == "pearson_residual"
+              and r["response_scale"] == "residual_mean"
+              and np.isfinite(icc))
+        detail = (f"response_class {r['response_class']}, response_scale "
+                  f"{r['response_scale']}, FOV variance share {icc:.4f}")
+    else:
+        ok, detail = False, "no scTransform row"
+    rep.check("scTransform is modelled on its per-cell mean residual", ok, detail)
+
+    filled = df["fit_status"].notna() & (df["fit_status"].astype(str).str.len() > 0)
+    rep.check(
+        "The summary has one row per layer with fit_status filled",
+        len(df) == len(EXPECTED_LAYERS) and bool(filled.all())
+        and set(df["layer"]) == EXPECTED_LAYERS,
+        f"{len(df)} rows, {int(filled.sum())} with fit_status; "
+        + ", ".join(f"{k}: {v}" for k, v in
+                    df["fit_status"].astype(str).value_counts().items()),
+    )
+
+
+def _plain_ols_bic(out_dir, layer):
+    """BIC of the tissue-only linear model with the mean parameters only
+    (the statsmodels default, OLS.bic), recomputed from the model pickle."""
+    path = _find(f"{out_dir}/evaluation/batch_effect/*_batch_effect_models.pkl")
+    if path is None:
+        return None
+    with open(path, "rb") as fh:
+        models = pickle.load(fh)
+    ols = models[layer]["model_no_fov"]
+    if isinstance(ols, dict):              # light pickle
+        return -2.0 * float(ols["llf"]) + math.log(float(ols["nobs"])) * len(ols["params"])
+    return float(ols.bic)                  # full statsmodels object
+
+
+def check_bic_convention(out_dir, row, rep):
+    """Both criteria of delta BIC count the residual variance: bic_no_fov is
+    the plain OLS BIC plus log(n_cells), and delta BIC is the LRT statistic
+    minus log(n_cells)."""
+    name = "BIC of the linear model counts the residual variance"
+    need = ["bic_no_fov", "n_cells", "delta_bic", "lrt_statistic"]
+    if any(c not in row.index for c in need):
+        rep.check(name, False, "summary lacks " + ", ".join(
+            c for c in need if c not in row.index))
+        return
+    try:
+        plain = _plain_ols_bic(out_dir, REF_LAYER)
+    except Exception as exc:
+        rep.check(name, False, f"model pickle unreadable: {type(exc).__name__}: {exc}")
+        return
+    if plain is None:
+        rep.check(name, False, "model pickle not found")
+        return
+    log_n = math.log(float(row["n_cells"]))
+    offset = float(row["bic_no_fov"]) - plain
+    identity = float(row["delta_bic"]) - (float(row["lrt_statistic"]) - log_n)
+    rep.check(
+        name,
+        abs(offset - log_n) < 1e-6 and abs(identity) < 1e-6,
+        f"bic_no_fov minus the plain OLS BIC = {offset:.6f}, log(n_cells) = "
+        f"{log_n:.6f}; delta_bic minus (LRT statistic minus log n) = {identity:.1e}",
+    )
+
+
+def check_bias_shift(row, gt, rep):
+    """The end-to-end bias shift uses the (n_fov - 1) exponent: the fitted
+    difference between the last and the first FOV."""
+    name = "End-to-end bias shift uses the (n_fov - 1) exponent"
+    if "bias_shift_pct" not in row.index:
+        rep.check(name, False, "summary lacks bias_shift_pct")
+        return
+    k = int(gt["n_fovs"])
+    expected = 100.0 * (math.exp((k - 1) * abs(float(row["drift_slope"]))) - 1.0)
+    got = float(row["bias_shift_pct"])
+    rep.check(
+        name,
+        np.isfinite(got) and abs(got - expected) <= 1e-9 * max(1.0, abs(expected)),
+        f"bias_shift_pct = {got:.6f}, 100 (exp({k - 1} |drift_slope|) - 1) = "
+        f"{expected:.6f}",
+    )
 
 
 def check_annotation(out_dir, rep):

@@ -1,9 +1,9 @@
 {
   "source": "Supplementary Table 2 (Recommendations) of the BISTRO manuscript. These are the only constants the decision summary of the report uses; the benchmark values come from reference/benchmark_reference_<date>.csv.",
   "fov_drift": {
-    "bias_shift_formula": "100 * (exp(n_fov * abs(drift_slope)) - 1), with drift_slope the slope of the per-FOV relative bias of the raw-counts layer against acquisition order, as batch_effect.py writes it",
+    "bias_shift_formula": "100 * (exp((n_fov - 1) * abs(drift_slope)) - 1), with drift_slope the slope of the per-FOV random intercept u_j of the raw-counts layer against the FOV index, as batch_effect.py writes it in bias_shift_pct",
     "pvalue_column": "drift_pearson_p",
-    "pvalue_note": "The significance that enters the band is the drift test (Pearson correlation of the per-FOV relative bias with the FOV index), the test the manuscript counts as 'significant drift'. The LRT p and delta BIC of the FOV random intercept are reported alongside, as the table asks.",
+    "pvalue_note": "The significance that enters the band is the drift test (Pearson correlation of the per-FOV random intercept u_j with the FOV index, the rank of the FOV in acquisition order), the test the manuscript counts as 'significant drift'. The LRT p and delta BIC of the FOV random intercept are reported alongside, as the table asks.",
     "alpha": 0.05,
     "negligible_below_pct": 10,
     "concerning_above_pct": 50,
@@ -22,8 +22,30 @@
       }
     }
   },
-  "library_size_layers": ["cpm", "cp10k", "cp100"],
-  "library_size_caveat": "Library-size normalizations (CPM, CP10K, CP100) give every cell the same library size, so the FOV contribution to library-size variance vanishes by construction, together with any biological variation in total counts: this is removal of the quantity, not correction of the FOV effect. The same holds for any layer whose response the batch-effect model found degenerate.",
+  "response_classes": {
+    "note": "The batch-effect step assigns every normalization layer of a dataset to one of three classes from its per-cell row sums, before any model is fitted (classify_layer_response in utils/helpers.py), and writes the class to the column response_class of the batch-effect summary. The class is a property of the layer on that dataset, not of the method's name; block 2 of the decision summary groups the layers by it.",
+    "gate": "Row sums are computed in float64 on the stored values. In this order: constant_sum when at least 99.9 percent of the cells have a row sum within 1e-6 (relative) of the median row sum, or when every cell outside that tolerance has a row sum of exactly 0; pearson_residual when the layer is not constant and at least one row sum is negative or non-finite; library_size otherwise.",
+    "rowsum_rel_tol": 1e-06,
+    "constant_min_share": 0.999,
+    "method_cross_check": "The method list cp100, cp10k, cpm, and scran above 50000 cells (where its size factors are extrapolated in proportion to library size), is evaluated beside the data rule; a disagreement is logged and written to class_name_check, and the data rule decides.",
+    "library_size": "The per-cell total varies between cells. Modelled on log(1 + row sum); banded against the raw-counts delta BIC.",
+    "pearson_residual": "The row sum is a signed total of residuals, not a library size (scTransform, SpaNorm-pearson). Modelled on the per-cell mean residual, every residual bounded at plus or minus sqrt(n_cells / 30); reported by the LRT p, delta BIC and the FOV variance share (icc_reml) with its interval, never banded against the raw-counts delta BIC; no relative bias and no bias shift.",
+    "constant_sum": "Every cell has the same total by construction. No model is fitted; fit_status is not_applicable_constant_library_size and the layer is listed as not applicable.",
+    "metric_codes": {
+      "response_class": {
+        "library_size": 0,
+        "pearson_residual": 1,
+        "constant_sum": 2
+      },
+      "fit_status": {
+        "fitted": 0,
+        "fitted_not_converged": 1,
+        "not_applicable_constant_library_size": 2,
+        "failed": 3
+      }
+    }
+  },
+  "constant_sum_caveat": "A constant-sum layer (CP100, CP10K and CPM on every dataset; scran where its size factors are extrapolated in proportion to library size) gives every cell the same library size, so the FOV contribution to library-size variance vanishes by construction, together with any biological variation in total counts: this is removal of the quantity, not correction of the FOV effect.",
   "normalization_by_goal": {
     "tissue_architecture": {
       "label": "Tissue architecture, spatial domains, neighborhoods",

@@ -145,6 +145,15 @@ def load_layer_into_spatialdata(sd_obj, layer_name, norm_map):
     Used by evaluation modules that operate on the SpatialData object directly
     (e.g., batch_effect.py which needs obs metadata alongside expression).
 
+    The layer is stored as float32. Its per-cell row sums are computed first,
+    in float64 on the values of the CSV, and stored in
+    obs['rowsum64__<layer>'], with the gene count of the layer in
+    uns['n_genes__<layer>']: the batch-effect evaluation classifies the layer
+    and builds the library-size response from these float64 sums, because a
+    float32 row sum of a constant-sum layer carries rounding residue with FOV
+    structure. The cell identifiers of the CSV must be those of obs, in the
+    same order (compared as strings).
+
     Parameters
     ----------
     sd_obj : spatialdata.SpatialData
@@ -161,8 +170,21 @@ def load_layer_into_spatialdata(sd_obj, layer_name, norm_map):
         raise ValueError(f"Layer '{layer_name}' not found in norm_map.")
 
     print(f"Loading layer into SpatialData: {layer_name}")
-    df = pd.read_csv(norm_map[layer_name], index_col=0).astype("float32")
-    sd_obj.tables['filtered'].layers[layer_name] = df
+    df = pd.read_csv(norm_map[layer_name], index_col=0)  # float64 (or integer counts)
+    tbl = sd_obj.tables['filtered']
+    if not (len(df.index) == len(tbl.obs.index)
+            and np.array_equal(df.index.astype(str).to_numpy(),
+                               tbl.obs.index.astype(str).to_numpy())):
+        raise AssertionError(
+            f"layer '{layer_name}': the CSV index differs from the obs index "
+            f"({len(df.index)} rows in {norm_map[layer_name]}, "
+            f"{len(tbl.obs.index)} cells in obs)")
+    # skipna=False: a missing value makes the row sum missing instead of
+    # being counted as zero.
+    tbl.obs[f'rowsum64__{layer_name}'] = (
+        df.sum(axis=1, skipna=False).to_numpy(dtype=np.float64))
+    tbl.uns[f'n_genes__{layer_name}'] = int(df.shape[1])
+    tbl.layers[layer_name] = df.astype("float32")
     del df
     gc.collect()
 
@@ -189,6 +211,12 @@ def unload_layer(obj, layer_name):
     if layer_name in adata.layers:
         print(f"Unloading layer: {layer_name}")
         del adata.layers[layer_name]
+
+    # The float64 row sums stored at load time (load_layer_into_spatialdata);
+    # uns['n_genes__<layer>'] goes with the uns keys below.
+    rowsum_col = f'rowsum64__{layer_name}'
+    if rowsum_col in adata.obs.columns:
+        del adata.obs[rowsum_col]
 
     # Also clean up any derived PCA or uns data for this layer
     keys_to_remove = [k for k in adata.uns.keys() if layer_name in k]
