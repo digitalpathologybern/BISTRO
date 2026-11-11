@@ -97,5 +97,20 @@
     "highlight_layer": "spanorm.pearson",
     "divergent_below_ari": 0.5,
     "text": "These metrics quantify internal consistency and cross-pipeline agreement, not biological correctness; an orthogonal reference (morphology, an independent annotation or an orthogonal molecular measurement) is advised before a pipeline is chosen on these grounds alone."
+  },
+  "spatial_niches": {
+    "default_setting": {
+      "lambda": 0.8,
+      "resolution": 0.8
+    },
+    "text": "BANKSY niches per normalization at the configured HVG threshold with one grid of settings. Reported: the number of niches, the spatial continuity (CHAOS, lower is more continuous, compared within this dataset), the pairwise ARI between normalizations (similarity, not correctness) and, where region annotations were supplied, the enrichment of the niches within them (summarized per normalization by the NMI with the region labels and by the mean over regions of the largest enrichment) and the region-conditioned NMI between niche and FOV. No action band: choose by the intended analysis and, where regions exist, by the enrichment.",
+    "rows": {
+      "niche_chaos": "Spatial continuity of the niches (CHAOS, unit-free, lower is more continuous); compared within this dataset only. No action band.",
+      "niche_mean_ari_vs_others": "Mean ARI of the niche partition against those of the other normalizations (similarity, not correctness). No action band.",
+      "niche_nmi_fov_region": "NMI between niche and FOV within regions spanning at least two FOVs (lower: less FOV identity in the niches). No action band.",
+      "niche_nmi_region": "NMI between the niches and the region annotations supplied with the dataset (agreement with that reference). No action band.",
+      "niche_max_enrichment": "Mean over the regions of the largest log2 enrichment of any niche in the region (agreement with the region annotations supplied). No action band.",
+      "n_niches": "Number of niches; the figure shows it across the settings of the grid. No action band."
+    }
   }
 }

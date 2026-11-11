@@ -16,7 +16,8 @@ Usage
         [--pathway_dir /path/to/pathway/] [--reference benchmark_reference.csv] \\
         [--skip_hvg_bench true|false] [--skip_annotation true|false] \\
         [--skip_pathway true|false] [--skip_batch_effect true|false] \\
-        [--normalizations "none cpm ..."] \\
+        [--skip_niche true|false] [--fov_signals true|false] \\
+        [--hvg_threshold 0.75] [--normalizations "none cpm ..."] \\
         [--hvg_fractions "0.1 0.25 0.5 0.75 1.0"] [--annotation_fractions "0.75 1.0"]
 
 The skip flags and the lists are what run_BISTRO.nf resolved for the run. From
@@ -1241,15 +1242,20 @@ BLOCK_NAMES = [
     '4 Normalization by goal',
     '5 HVG threshold',
     '6 Caveat',
+    '7 Spatial niches',
 ]
-# The class of evidence each block provides, written next to its band in
+# What the diagnostics of each block measure, written next to the band in
 # decision_summary.csv (column evidence_class) and shown in the report.
 # 'statistical': a property of the data representation itself, before any
 # clustering or annotation (blocks 1 to 3). 'internal': the internal
 # consistency of a pipeline or the agreement between pipelines, measured
-# without any independent observation of the tissue (blocks 4 to 6). Neither
-# establishes biological correctness; external validity, agreement with an
-# independent observation of the same tissue, is not computed by BISTRO.
+# without any independent observation of the tissue (blocks 4 to 6 and the
+# continuity, agreement and FOV rows of block 7). 'external': agreement with
+# an independent observation of the same tissue supplied by the user (the
+# enrichment of the spatial niches within region annotations, block 7). The
+# class is written per row; a block's entry here is its default, which the
+# enrichment rows of block 7 override. Only the external rows bear on
+# biological correctness, to the extent of the reference supplied.
 EVIDENCE_CLASS = {
     '1 FOV drift': 'statistical',
     '2 Residual FOV effect by normalization': 'statistical',
@@ -1257,6 +1263,21 @@ EVIDENCE_CLASS = {
     '4 Normalization by goal': 'internal',
     '5 HVG threshold': 'internal',
     '6 Caveat': 'internal',
+    '7 Spatial niches': 'internal',
+}
+# Label of a block whose rows do not all carry the block's default class.
+BLOCK_CLASS_LABEL = {
+    '7 Spatial niches': 'internal; external for the enrichment rows',
+}
+# Niche diagnostics: column of the niche summary -> metric name. The setting
+# is appended to the name, e.g. niche_chaos[l0.8,r0.8] (lambda, resolution).
+NICHE_METRICS = {
+    'n_niches': 'n_niches',
+    'chaos': 'niche_chaos',
+    'nmi_region': 'niche_nmi_region',
+    'max_enrichment': 'niche_max_enrichment',
+    'nmi_fov_region': 'niche_nmi_fov_region',
+    'mean_ari_vs_others': 'niche_mean_ari_vs_others',
 }
 DATASET_COLOR = '#c0392b'
 BENCHMARK_COLOR = '#7f8c8d'
@@ -1281,12 +1302,13 @@ def load_bands(path=None):
         return json.load(fh)
 
 
-def _find_input(results_dir, subdir, pattern):
+def _find_input(results_dir, subdir, pattern, also_skip=()):
     """
     Locate one input CSV of the run: first at results_dir/subdir/pattern, then
     directly under results_dir, then anywhere below it. Files under a
     checkpoints or tmp directory are never taken, because those hold per-layer
-    intermediates with the same suffixes.
+    intermediates with the same suffixes; nor are files under a folder named
+    in also_skip (the niche folder holds its own pairwise ARI matrices).
     """
     candidates = (glob(os.path.join(results_dir, subdir, pattern))
                   + glob(os.path.join(results_dir, pattern))
@@ -1297,6 +1319,8 @@ def _find_input(results_dir, subdir, pattern):
         # that itself contains a folder named tmp is still read
         parts = os.path.normpath(os.path.relpath(path, results_dir)).split(os.sep)
         if 'checkpoints' in parts or 'tmp' in parts:
+            continue
+        if any(folder in parts[:-1] for folder in also_skip):
             continue
         return path
     return None
@@ -1337,6 +1361,7 @@ STAGES = [
     ('annotation', 'Cell-type annotation (InSituType)', 'skip_annotation'),
     ('annotation_agreement', 'Annotation agreement', 'skip_annotation'),
     ('pathway', 'Pathway analysis of the selected HVGs', 'skip_pathway'),
+    ('niche', 'Spatial niche identification (BANKSY)', 'skip_niche'),
 ]
 STAGE_LABELS = {key: label for key, label, _ in STAGES}
 MISSING_INPUT = {
@@ -1349,6 +1374,8 @@ MISSING_INPUT = {
                              'folder (the annotation step was skipped)'),
     'pathway': ('no pathway_analysis_top_<fraction>_HVG_Hallmarks.csv in the '
                 'pathway folder (the pathway step was skipped)'),
+    'niche': ('no niche/*_niche_summary_*.csv under the evaluation folder '
+              '(the niche step was skipped)'),
 }
 SECTION_NAMES = ['1. FOV Batch Effect Evaluation',
                  '2. Variance Stabilization Analysis',
@@ -1390,9 +1417,9 @@ def resolve_stages(results_dir, config=None, pathway_dir=None):
     Which stage of the run was computed, which was skipped by configuration
     and which left no files.
 
-    config maps skip_hvg_bench, skip_annotation, skip_pathway and
-    skip_batch_effect to True, False or None (None: the flag was not passed
-    and the stage is inferred from its files). Returns {stage: {'label', 'skipped', 'computed',
+    config maps skip_hvg_bench, skip_annotation, skip_pathway,
+    skip_batch_effect and skip_niche to True, False or None (None: the flag
+    was not passed and the stage is inferred from its files). Returns {stage: {'label', 'skipped', 'computed',
     'reason', 'source'}} in the order of STAGES.
     """
     config = config or {}
@@ -1409,10 +1436,14 @@ def resolve_stages(results_dir, config=None, pathway_dir=None):
     annotations = sorted(glob(os.path.join(parent, 'annotation', '*_annotation.csv')))
     found['annotation'] = os.path.dirname(annotations[0]) if annotations else None
     found['annotation_agreement'] = _find_input(results_dir, 'annotation_agreement',
-                                                '*_pairwise_ari_*.csv')
+                                                '*_pairwise_ari_*.csv',
+                                                also_skip=('niche',))
     pathway_tables = sorted(glob(os.path.join(
         pdir, 'pathway_analysis_top_*_HVG_Hallmarks.csv')))
     found['pathway'] = pdir if pathway_tables else None
+    niche_summaries = sorted(glob(os.path.join(results_dir, 'niche',
+                                               '*_niche_summary_*.csv')))
+    found['niche'] = os.path.dirname(niche_summaries[0]) if niche_summaries else None
 
     stages = {}
     for key, label, flag in STAGES:
@@ -1472,7 +1503,8 @@ def _mean_ari_against_others(ari, layer):
 
 
 def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
-                        z_flag=1.5, skipped=None):
+                        z_flag=1.5, skipped=None, fov_signals=None,
+                        hvg_threshold=None):
     """
     Gather the quantities the decision summary needs from the files a run
     writes, in the long format of the reference table.
@@ -1509,10 +1541,26 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
       mean_ari_vs_others               from the annotation agreement matrix,
                                        per layer: mean pairwise ARI against
                                        the other methods
+      n_niches, niche_chaos,
+      niche_nmi_region,
+      niche_max_enrichment,
+      niche_nmi_fov_region,
+      niche_mean_ari_vs_others         from the niche summaries and the mean
+                                       ARI table of the niche step, per layer
+                                       and setting; the setting is part of
+                                       the metric name (niche_chaos[l0.8,r0.8]:
+                                       lambda 0.8, resolution 0.8) and
+                                       hvg_fraction is hvg_threshold
 
     skipped maps an input group ('batch_effect', 'hvg_benchmark', 'pathway',
-    'annotation_agreement') to the reason the run skipped it; such a group is
-    reported as not found with that reason and its files are not read.
+    'annotation_agreement', 'niche') to the reason the run skipped it; such a
+    group is reported as not found with that reason and its files are not
+    read.
+
+    fov_signals: False when the run did not compute the per-FOV signal
+    diagnostic; its summary is then not looked up. Otherwise the path of
+    *_signal_drift_summary.csv, when the batch-effect folder holds one, is
+    recorded in inputs['batch_effect']['signals_path'].
 
     The same function builds the reference table (BISTRO-benchmark,
     reference/build_reference.py), so the dataset and the benchmark are
@@ -1568,6 +1616,9 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
             raw = raw.iloc[0]
             inputs['batch_effect'] = {'found': True, 'path': summary_path,
                                       'reason': None}
+            if fov_signals is not False:
+                inputs['batch_effect']['signals_path'] = _find_input(
+                    results_dir, 'batch_effect', '*_signal_drift_summary.csv')
             # FOVs in the model: from the row. A summary written before the
             # stage recorded n_fov falls back on the intercepts table.
             n_fov = raw.get('n_fov')
@@ -1732,7 +1783,8 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
 
     # ---- annotation agreement -----------------------------------------------
     ari_path = None if 'annotation_agreement' in skipped else _find_input(
-        results_dir, 'annotation_agreement', '*_pairwise_ari_*.csv')
+        results_dir, 'annotation_agreement', '*_pairwise_ari_*.csv',
+        also_skip=('niche',))
     if 'annotation_agreement' in skipped:
         inputs['annotation_agreement'] = {
             'found': False, 'path': None,
@@ -1749,6 +1801,40 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
             value = _mean_ari_against_others(ari, layer)
             if np.isfinite(value):
                 add('mean_ari_vs_others', value, layer=layer)
+
+    # ---- spatial niches -----------------------------------------------------
+    niche_files = [] if 'niche' in skipped else sorted(glob(os.path.join(
+        results_dir, 'niche', '*_niche_summary_*.csv')))
+    if 'niche' in skipped:
+        inputs['niche'] = {'found': False, 'path': None,
+                           'reason': skipped['niche']}
+    elif not niche_files:
+        inputs['niche'] = {'found': False, 'path': None,
+                           'reason': MISSING_INPUT['niche']}
+    else:
+        niche = pd.concat([pd.read_csv(f) for f in niche_files],
+                          ignore_index=True)
+        niche_dir = os.path.dirname(niche_files[0])
+        mean_ari_files = sorted(glob(os.path.join(niche_dir, '*_niche_mean_ari.csv')))
+        if mean_ari_files:
+            mean_ari = pd.read_csv(mean_ari_files[0])
+            niche = niche.merge(
+                mean_ari[['layer', 'lambda', 'resolution', 'mean_ari_vs_others']],
+                on=['layer', 'lambda', 'resolution'], how='left')
+        notes = niche['regions_note'].dropna().astype(str) \
+            if 'regions_note' in niche.columns else pd.Series(dtype=str)
+        notes = sorted(set(n for n in notes if n.strip()))
+        settings = sorted(set(zip(niche['lambda'].astype(float),
+                                  niche['resolution'].astype(float))))
+        inputs['niche'] = {'found': True, 'path': niche_dir, 'reason': None,
+                           'settings': settings,
+                           'regions_note': '; '.join(notes)}
+        for _, r in niche.iterrows():
+            tag = f"[l{float(r['lambda'])},r{float(r['resolution'])}]"
+            for column, metric in NICHE_METRICS.items():
+                if column in niche.columns and pd.notna(r[column]):
+                    add(metric + tag, r[column], layer=canonical_layer(r['layer']),
+                        hvg_fraction=hvg_threshold)
 
     metrics = pd.DataFrame(rows, columns=['layer', 'transformation',
                                           'hvg_fraction', 'metric', 'value',
@@ -1905,11 +1991,15 @@ def _not_computed(block, reason, version):
              'recommendation': reason, 'reference_version': version}]
 
 
-def _row(block, quantity, value, ref_values, band, recommendation, version):
+def _row(block, quantity, value, ref_values, band, recommendation, version,
+         evidence_class=None):
+    """One row of the decision summary; evidence_class overrides the class of
+    the block for this row."""
     out = {'block': block, 'quantity': quantity,
            'dataset_value': np.nan if value is None else float(value)}
     out.update(_position(out['dataset_value'], ref_values))
-    out.update({'band': band, 'evidence_class': EVIDENCE_CLASS[block],
+    out.update({'band': band,
+                'evidence_class': evidence_class or EVIDENCE_CLASS[block],
                 'recommendation': recommendation, 'reference_version': version})
     return out
 
@@ -1932,7 +2022,7 @@ def _assign_band(shift, p, cfg):
 
 
 # ----------------------------------------------------------------------------
-# The six blocks. Each returns (rows, figure, html, status) where status is
+# The seven blocks. Each returns (rows, figure, html, status) where status is
 # 'computed' or 'not computed: <reason>'.
 # ----------------------------------------------------------------------------
 
@@ -2054,7 +2144,65 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
         f'delta BIC = {_fmt(dbic, 1)}.{pos_text}</p>\n'
         f'<p><b>Recommended action (Supplementary Table 2):</b> {action}</p>\n'
         f'{shrink_text}')
+
+    # ---- per-FOV quality-control signals, when the run computed them: one
+    #      descriptive table under the band, one row per signal in the summary
+    signals_path = info.get('signals_path')
+    if signals_path:
+        signals = pd.read_csv(signals_path)
+        for _, r in signals.iterrows():
+            rows.append(_row(block, f"signal_drift_r[{r['signal']}]",
+                             r.get('drift_pearson_r'), pd.Series(dtype=float),
+                             'no band', 'see block 1', version))
+        html += _signal_table_html(signals)
     return rows, fig, html, 'computed'
+
+
+SIGNAL_LABELS = {'negative': 'negative probes', 'system': 'system probes',
+                 'area': 'cell area', 'density': 'cell density',
+                 'assignment': 'transcript assignment'}
+
+
+def _signal_label(signal):
+    signal = str(signal)
+    if signal.startswith('intensity_'):
+        return f"intensity ({signal[len('intensity_'):]})"
+    return SIGNAL_LABELS.get(signal, signal)
+
+
+def _signal_table_html(signals):
+    """The per-FOV quality-control signal table of block 1: per signal, its
+    column, the response transform, the drift on the FOV index (r, adjusted p,
+    slope per FOV) and the correlation of its FOV effect with that of library
+    size."""
+    def cell(row, column, fmt=_fmt):
+        value = row.get(column)
+        return fmt(float(value)) if pd.notna(value) else 'n/a'
+
+    body = ''
+    for _, r in signals.iterrows():
+        body += (
+            '<tr>'
+            f"<td style='padding:3px 10px'>{_signal_label(r['signal'])}</td>"
+            f"<td style='padding:3px 10px'><code>{r.get('column', '')}</code></td>"
+            f"<td style='padding:3px 10px'>{r.get('response_transform', '')}</td>"
+            f"<td style='padding:3px 10px'>{str(r.get('status', '')).replace('_', ' ')}</td>"
+            f"<td style='padding:3px 10px'>{cell(r, 'drift_pearson_r')}</td>"
+            f"<td style='padding:3px 10px'>{cell(r, 'drift_p_adjusted', _fmt_p)}</td>"
+            f"<td style='padding:3px 10px'>{cell(r, 'drift_slope', lambda v: _fmt(v, 5))}</td>"
+            f"<td style='padding:3px 10px'>{cell(r, 'cross_signal_r')}</td>"
+            '</tr>\n')
+    head = ''.join(f"<th style='text-align:left;padding:3px 10px'>{h}</th>"
+                   for h in ('Signal', 'Column', 'Response', 'Status', 'Drift r',
+                             'Adjusted p', 'Slope per FOV', 'Cross-signal r'))
+    return (
+        '<p><b>Per-FOV quality-control signals.</b> Descriptive: no benchmark '
+        'band for these signals. Drift r and its Benjamini-Hochberg adjusted p '
+        'are those of the signal\'s per-FOV effect on the FOV index; '
+        'cross-signal r is the correlation across FOVs of that effect with '
+        'the FOV effect of library size.</p>\n'
+        "<table style='border-collapse:collapse;font-size:12px;margin:6px 0'>"
+        f'<tr>{head}</tr>\n{body}</table>\n')
 
 
 def _block_residual_fov(metrics, inputs, ref, version, bands):
@@ -2682,10 +2830,156 @@ def _block_caveat(metrics, inputs, ref, version, bands):
     return rows, fig, html, 'computed'
 
 
-def build_decision_summary(results_dir, reference_path=None, bands=None,
-                           pathway_dir=None, dataset_name=None, skipped=None):
+# Rows of block 7 at the default setting: metric, what the row measures,
+# whether lower values rank first (None: not ranked), label in the report.
+NICHE_ROWS = [
+    ('niche_chaos', 'internal', True, 'spatial continuity (CHAOS)'),
+    ('niche_mean_ari_vs_others', 'internal', False, 'mean ARI against the other normalizations'),
+    ('niche_nmi_fov_region', 'internal', True, 'NMI between niche and FOV within regions'),
+    ('niche_nmi_region', 'external', False, 'NMI between niche and region'),
+    ('niche_max_enrichment', 'external', False, 'mean largest log2 enrichment per region'),
+    ('n_niches', 'internal', None, 'number of niches'),
+]
+
+
+def _niche_ref_series(ref, metric, layer):
+    """One value per benchmark slide of a niche metric for a layer; the
+    reference may write the layer with a hyphen or a dot."""
+    if ref is None:
+        return pd.Series(dtype=float)
+    sel = ref[(ref['metric'] == metric)
+              & (ref['layer'].map(lambda v: canonical_layer(v) if v else v) == layer)]
+    sel = sel.dropna(subset=['value'])
+    if sel.empty:
+        return pd.Series(dtype=float)
+    return sel.groupby('dataset')['value'].median()
+
+
+def _block_niches(metrics, inputs, ref, version, bands):
     """
-    Compute the six blocks of the decision summary for one run.
+    Spatial niches (BANKSY) per normalization at one setting of the grid, the
+    default setting of decision_bands.json when the run computed it. The
+    enrichment rows (NMI with the region labels, mean largest enrichment) are
+    labelled external; the continuity, agreement, FOV and count rows internal.
+    The layers are ranked by each diagnostic; there is no action band.
+    """
+    block = BLOCK_NAMES[6]
+    cfg = bands['spatial_niches']
+    info = inputs.get('niche', {'found': False, 'reason': 'no input'})
+    if not info['found']:
+        reason = info.get('reason') or 'no niche summary'
+        rows = _not_computed(
+            block, f'{reason}; the enrichment rows would be external where '
+                   f'region annotations are supplied', version)
+        return rows, None, '', f'not computed: {reason}'
+
+    settings = info.get('settings') or []
+    default = (float(cfg['default_setting']['lambda']),
+               float(cfg['default_setting']['resolution']))
+    setting = default if default in settings else settings[-1]
+    tag = f'[l{setting[0]},r{setting[1]}]'
+    setting_text = f'lambda {setting[0]:g}, resolution {setting[1]:g}'
+
+    rows, panels, texts = [], [], []
+    for metric, evidence, ascending, label in NICHE_ROWS:
+        sel = metrics[metrics['metric'] == metric + tag].dropna(subset=['value'])
+        if sel.empty:
+            continue
+        values = sel.groupby('layer')['value'].first()
+        text = cfg['rows'][metric]
+        if ascending is None:
+            order = values.sort_index()
+            ranks = {}
+        else:
+            order = values.sort_values(ascending=ascending, kind='mergesort')
+            ranks = order.rank(method='min', ascending=ascending).astype(int).to_dict()
+        ref_values = {layer: _niche_ref_series(ref, metric + tag, layer)
+                      for layer in order.index}
+        for layer, value in order.items():
+            band = f'rank {ranks[layer]} of {len(order)}' if ranks else 'no band'
+            rows.append(_row(block, f'{metric}[{layer}]', float(value),
+                             ref_values[layer], band, f'{text} ({setting_text})',
+                             version, evidence_class=evidence))
+        if ranks:
+            first = ', '.join(l for l in order.index if ranks[l] == 1)
+            texts.append(
+                f'<li><b>{label}</b> [{evidence}] '
+                f'({"lower" if ascending else "higher"} ranks first): <b>{first}</b> '
+                f'({_fmt(float(order.iloc[0]))}); range {_fmt(float(values.min()))} '
+                f'to {_fmt(float(values.max()))} over {len(order)} normalizations.</li>')
+            ref_med = pd.Series({l: (float(np.median(v)) if len(v) else np.nan)
+                                 for l, v in ref_values.items()})
+            panels.append((label, ascending, order, ref_med, ranks))
+        else:
+            texts.append(
+                f'<li><b>{label}</b> [{evidence}]: {int(values.min())} to '
+                f'{int(values.max())} over {len(order)} normalizations.</li>')
+    if not rows:
+        reason = f'the niche summaries hold no value at {setting_text}'
+        return _not_computed(block, reason, version), None, '', f'not computed: {reason}'
+
+    # ---- figure: one ranked dot plot per diagnostic, and the number of
+    #      niches of every layer across the settings of the grid
+    counts = metrics[metrics['metric'].str.startswith('n_niches[')].dropna(subset=['value'])
+    fig, axes = plt.subplots(1, len(panels) + 1,
+                             figsize=(4.0 * (len(panels) + 1), 4.8))
+    axes = np.atleast_1d(axes)
+    for ax, (label, ascending, order, ref_med, ranks) in zip(axes, panels):
+        y = np.arange(len(order))
+        ax.scatter(order.to_numpy(), y, s=55, color=DATASET_COLOR,
+                   edgecolors='black', linewidths=0.5, zorder=4,
+                   label='this dataset')
+        rvals = ref_med.reindex(order.index).to_numpy(dtype=float)
+        if np.isfinite(rvals).any():
+            ax.scatter(rvals, y, s=55, facecolors='none',
+                       edgecolors=BENCHMARK_COLOR, linewidths=1.2, zorder=3,
+                       label='benchmark median')
+        ax.set_yticks(y)
+        ax.set_yticklabels([f'{ranks[l]}. {l}' for l in order.index], fontsize=8)
+        ax.invert_yaxis()
+        ax.set_xlabel(f'{"lower" if ascending else "higher"} ranks first', fontsize=8)
+        ax.set_title(label, fontsize=9, fontweight='bold')
+        ax.locator_params(axis='x', nbins=4)
+        ax.tick_params(axis='x', labelsize=8)
+        ax.grid(axis='x', linewidth=0.3, alpha=0.5)
+    ax = axes[-1]
+    tags = [f'[l{lam},r{res}]' for lam, res in settings]
+    for layer, group in counts.groupby('layer'):
+        by_tag = group.set_index(group['metric'].str[len('n_niches'):])['value']
+        ax.plot(range(len(tags)), by_tag.reindex(tags).to_numpy(dtype=float),
+                marker='o', markersize=3, linewidth=0.9, label=layer)
+    ax.set_xticks(range(len(tags)))
+    ax.set_xticklabels([f'{lam:g} / {res:g}' for lam, res in settings],
+                       rotation=60, ha='right', fontsize=7)
+    ax.set_xlabel('lambda / resolution', fontsize=8)
+    ax.set_title('number of niches across the grid', fontsize=9, fontweight='bold')
+    ax.grid(axis='y', linewidth=0.3, alpha=0.5)
+    ax.legend(fontsize=6, frameon=False, ncol=2)
+    handles, labels = axes[0].get_legend_handles_labels()
+    if panels and handles:
+        fig.legend(handles, labels, loc='lower center', ncol=2, fontsize=8,
+                   frameon=False, bbox_to_anchor=(0.4, -0.03))
+    plt.tight_layout()
+
+    html = (f'<p>Niches at {setting_text}, of the {len(settings)} settings the '
+            f'run computed.</p>\n<ul>\n' + '\n'.join(texts) + '\n</ul>\n'
+            f'<p>{cfg["text"]}</p>\n'
+            '<p style="font-size:12px;color:#555">The enrichment rows measure '
+            'agreement with the region annotations supplied with the dataset '
+            '(<code>external</code>); the continuity, the agreement between '
+            'normalizations, the FOV rows and the number of niches measure '
+            'internal consistency (<code>internal</code>).</p>\n')
+    if info.get('regions_note'):
+        html += (f'<p style="color:#b26a00">Enrichment rows not computed: '
+                 f'{info["regions_note"]}.</p>\n')
+    return rows, fig, html, 'computed'
+
+
+def build_decision_summary(results_dir, reference_path=None, bands=None,
+                           pathway_dir=None, dataset_name=None, skipped=None,
+                           fov_signals=None, hvg_threshold=None):
+    """
+    Compute the seven blocks of the decision summary for one run.
 
     Parameters
     ----------
@@ -2705,6 +2999,12 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
         Input groups the run skipped by configuration, mapped to the reason
         (see collect_run_metrics); their blocks are reported as not computed
         with that reason and their files are not read.
+    fov_signals : bool or None
+        False when the run did not compute the per-FOV signal diagnostic:
+        block 1 then shows no signal table.
+    hvg_threshold : float or None
+        The configured HVG threshold, recorded as the HVG fraction of the
+        niche metrics.
 
     Returns
     -------
@@ -2717,7 +3017,9 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
     z_flag = float(bands.get('pathway_neutrality', {}).get('z_flag', 1.5))
     metrics, inputs = collect_run_metrics(results_dir, pathway_dir=pathway_dir,
                                           dataset_name=dataset_name,
-                                          z_flag=z_flag, skipped=skipped)
+                                          z_flag=z_flag, skipped=skipped,
+                                          fov_signals=fov_signals,
+                                          hvg_threshold=hvg_threshold)
     if skipped:
         notes.append('not computed because this run skipped them: '
                      + '; '.join(f'{STAGE_LABELS.get(k, k)} ({v})'
@@ -2746,7 +3048,8 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
                      (BLOCK_NAMES[2], _block_variance),
                      (BLOCK_NAMES[3], _block_goals),
                      (BLOCK_NAMES[4], _block_hvg),
-                     (BLOCK_NAMES[5], _block_caveat)):
+                     (BLOCK_NAMES[5], _block_caveat),
+                     (BLOCK_NAMES[6], _block_niches)):
         try:
             rows, fig, html, status = fn(metrics, inputs, ref, version, bands)
         except Exception as exc:
@@ -2764,16 +3067,19 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
 
 def render_decision_summary(summary, csv_path, bands):
     """HTML of the decision summary section, with its figures inlined. Each
-    block shows its evidence class (EVIDENCE_CLASS) in the status table and
-    in its heading. The fixed caveat sentence is part of block 6, computed or
-    not."""
+    block shows its evidence class (BLOCK_CLASS_LABEL, else EVIDENCE_CLASS) in
+    the status table and in its heading. The fixed caveat sentence is part of
+    block 6, computed or not."""
+    def class_label(name):
+        return BLOCK_CLASS_LABEL.get(name, EVIDENCE_CLASS[name])
+
     status_rows = ''.join(
         f"<tr><td style='padding:4px 12px'>{b['name']}</td>"
         f"<td style='padding:4px 12px'>"
         + (f"<span style='color:#1a7f37;font-weight:600'>{b['status']}</span>"
            if b['status'] == 'computed' else
            f"<span style='color:#b26a00;font-weight:600'>{b['status']}</span>")
-        + f"</td><td style='padding:4px 12px'>{EVIDENCE_CLASS[b['name']]}</td></tr>"
+        + f"</td><td style='padding:4px 12px'>{class_label(b['name'])}</td></tr>"
         for b in summary['blocks'])
     html = (
         '<h2>Decision summary</h2>\n'
@@ -2782,15 +3088,19 @@ def render_decision_summary(summary, csv_path, bands):
         'manuscript applied to the diagnostics of this dataset, each positioned '
         'against the same quantity on the benchmark slides (grey). The '
         'percentile rank in the table is the share of benchmark slides whose '
-        'value lies below this dataset. Each block is labelled with the class '
-        'of evidence it provides: <code>statistical</code>, a property of the '
-        'data representation itself, before any clustering or annotation '
-        '(blocks 1 to 3); or <code>internal</code>, the internal consistency of '
-        'a pipeline or the agreement between pipelines, measured without any '
-        'independent observation of the tissue (blocks 4 to 6). Neither '
-        'establishes biological correctness. External validity, agreement with '
-        'an independent observation of the same tissue such as H&amp;E '
-        'morphology or pathologist annotations, is not computed by BISTRO. '
+        'value lies below this dataset. Each block states what its diagnostics '
+        'measure: <code>statistical</code>, a property of the data '
+        'representation itself, before any clustering or annotation (blocks 1 '
+        'to 3); <code>internal</code>, the internal consistency of a pipeline '
+        'or the agreement between pipelines, measured without any independent '
+        'observation of the tissue (blocks 4 to 6 and the continuity, '
+        'agreement and FOV rows of block 7); or <code>external</code>, '
+        'agreement with an independent observation of the same tissue supplied '
+        'by the user (the enrichment of the spatial niches within region '
+        'annotations, block 7, where such annotations were supplied and are '
+        'not themselves computational). Only the external rows bear on '
+        'biological correctness, to the extent of the reference supplied; no '
+        'other block computes external validity. '
         f'Benchmark reference: <code>{summary["reference_version"]}</code>. '
         f'Table: <code>{os.path.basename(csv_path)}</code> beside this report. '
         'Abbreviations: FOV (field of view), HVG (highly variable genes), LRT '
@@ -2811,7 +3121,7 @@ def render_decision_summary(summary, csv_path, bands):
              f"{status_rows}</table>\n")
     for b in summary['blocks']:
         html += (f'<h3>{b["name"]} <span style="font-weight:400;color:#666">'
-                 f'[{EVIDENCE_CLASS[b["name"]]}]</span></h3>\n')
+                 f'[{class_label(b["name"])}]</span></h3>\n')
         if b['status'] != 'computed':
             html += (f'<p style="color:#b26a00"><b>{b["status"]}.</b></p>\n')
         if b['figure'] is not None:
@@ -2831,10 +3141,11 @@ def generate_html_report(results_dir, dataset_name, output_html,
     """
     config : dict or None
         What run_BISTRO.nf resolved for the run: skip_hvg_bench,
-        skip_annotation, skip_pathway and skip_batch_effect (True, False or
-        None when not passed) and the lists normalizations, hvg_fractions and
-        annotation_fractions (lists or None). None: infer the stages from
-        the files found.
+        skip_annotation, skip_pathway, skip_batch_effect and skip_niche (True,
+        False or None when not passed), fov_signals (whether the per-FOV
+        signal diagnostic ran), hvg_threshold and the lists normalizations,
+        hvg_fractions and annotation_fractions (lists or None). None: infer
+        the stages from the files found.
     """
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     sections = []
@@ -2848,7 +3159,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
     config = dict(config or {})
     flags_given = any(config.get(k) is not None
                       for k in ('skip_hvg_bench', 'skip_annotation', 'skip_pathway',
-                                'skip_batch_effect'))
+                                'skip_batch_effect', 'skip_niche'))
     stages = resolve_stages(results_dir, config, pathway_dir=pathway_dir or None)
     skipped = {k: v['reason'] for k, v in stages.items() if v['skipped']}
     section_status = {}
@@ -2866,7 +3177,8 @@ def generate_html_report(results_dir, dataset_name, output_html,
         summary = build_decision_summary(
             results_dir, reference_path=reference_path or None, bands=bands,
             pathway_dir=pathway_dir or None, dataset_name=dataset_name,
-            skipped=skipped)
+            skipped=skipped, fov_signals=config.get('fov_signals'),
+            hvg_threshold=config.get('hvg_threshold'))
         sections.append(render_decision_summary(summary, decision_csv, bands))
         summary['table'].to_csv(decision_csv, index=False)
         print(f"Decision summary saved: {decision_csv}")
@@ -3151,7 +3463,8 @@ def generate_html_report(results_dir, dataset_name, output_html,
 
     # ==== Section 4: Annotation Agreement ====
     ari_stage = stages['annotation_agreement']
-    ari_file = None if ari_stage['skipped'] else find_file(results_dir, "*pairwise_ari*")
+    ari_file = None if ari_stage['skipped'] else _find_input(
+        results_dir, 'annotation_agreement', '*pairwise_ari*', also_skip=('niche',))
 
     section_html = '<h2>4. Cell Type Annotation Agreement</h2>\n'
     if ari_stage['skipped']:
@@ -3298,6 +3611,9 @@ def generate_html_report(results_dir, dataset_name, output_html,
             'skip_annotation': config.get('skip_annotation'),
             'skip_pathway': config.get('skip_pathway'),
             'skip_batch_effect': config.get('skip_batch_effect'),
+            'skip_niche': config.get('skip_niche'),
+            'fov_signals': config.get('fov_signals'),
+            'hvg_threshold': config.get('hvg_threshold'),
             'normalizations': config.get('normalizations'),
             'hvg_fractions': config.get('hvg_fractions'),
             'annotation_fractions': config.get('annotation_fractions'),
@@ -3343,6 +3659,17 @@ def build_parser():
                    help="'true' when the run skipped the batch-effect evaluation (its "
                         "section, the spatial overview, the pipeline diagnostics and "
                         "decision blocks 1 and 2); empty: inferred")
+    p.add_argument("--skip_niche", default="",
+                   help="'true' when the run skipped the spatial niche "
+                        "identification (decision block 7); empty: inferred")
+    p.add_argument("--fov_signals", default="",
+                   help="'true' when the run computed the per-FOV signal "
+                        "diagnostic, 'false' when it did not (block 1 then "
+                        "shows no signal table); empty: the table is shown "
+                        "when its file exists")
+    p.add_argument("--hvg_threshold", default="",
+                   help="the configured HVG threshold (recorded; the HVG "
+                        "fraction of the niche metrics)")
     p.add_argument("--normalizations", default="",
                    help="space-separated normalization layers the run computed "
                         "(recorded in stages_computed.json and in the report header)")
@@ -3360,6 +3687,9 @@ def main():
         'skip_annotation': parse_flag(args.skip_annotation),
         'skip_pathway': parse_flag(args.skip_pathway),
         'skip_batch_effect': parse_flag(args.skip_batch_effect),
+        'skip_niche': parse_flag(args.skip_niche),
+        'fov_signals': parse_flag(args.fov_signals),
+        'hvg_threshold': float(args.hvg_threshold) if args.hvg_threshold.strip() else None,
         'normalizations': parse_list(args.normalizations),
         'hvg_fractions': parse_list(args.hvg_fractions),
         'annotation_fractions': parse_list(args.annotation_fractions),
