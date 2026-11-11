@@ -24,8 +24,9 @@ def hvg_upset_plot(hvg_cat, top_percentage, output_plot, output_csv):
 
             ngenes = df.shape[0]
 
-            # Sort the genes based on the dispersion values in descending order
-            df = df.sort_values(by='dispersions', ascending=False)
+            # Sort the genes in descending order by the normalized dispersion, or by the dispersion when the table has no normalized values
+            rank_col = 'dispersions_norm' if df['dispersions_norm'].notna().any() else 'dispersions'
+            df = df.sort_values(by=rank_col, ascending=False, kind='stable')
             if i == 0:
                 # Set index to the gene names
                 hvg_indicator = pd.DataFrame(index=df.index)
