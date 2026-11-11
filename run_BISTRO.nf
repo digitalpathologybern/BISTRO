@@ -471,6 +471,115 @@ process hvg_upset_plot {
     """
 }
 
+// 5c. Spatial niche identification (BANKSY), one task per normalization layer.
+//     Runs AFTER the HVG selection, on the genes the layer selects at the
+//     configured HVG threshold. For each mixing parameter lambda and Leiden
+//     resolution of the grid it writes the niche label of every cell and the
+//     diagnostics of the partition: the number of niches, the spatial
+//     continuity (CHAOS) and, where region annotations are supplied and are
+//     not themselves computational, the enrichment of the niches within the
+//     regions and the NMI between niche and FOV within regions. The per-cell
+//     region table is the same for every layer and is published by the task
+//     of the raw-count layer.
+process niche_identification {
+    label 'python_process'
+    cpus 4
+    memory '64 GB'
+    time '6h'
+
+    input:
+    path norm_csv
+    path hvgMask
+    path metadataMatrix
+    val tissueAnnotation
+    val heAlignmentPath
+    val pixelSize
+    val outputDir
+    val datasetName
+
+    output:
+    path "$outputDir/*_niche_summary_*.csv"
+    path "$outputDir/*_niche_labels_*.csv"
+    path "$outputDir/*_niche_{enrichment,counts,fov_nmi,stability,seed_replicates,timing}_*.csv", optional: true
+    path "$outputDir/*_cell_regions.csv", optional: true
+
+    publishDir "${params.output_folder_path}", mode: 'copy'
+
+    script:
+    def layer = norm_csv.getName().replaceAll('\\.csv$', '').split('_')[-1]
+    def he_arg = heAlignmentPath ? "--he_alignment \"${heAlignmentPath}\"" : ""
+    """
+    mkdir -p $outputDir
+    PUB="${params.output_folder_path}/$outputDir"
+    if [ "${params.restore_published}" = "true" ] && \
+       ls "\$PUB"/*_niche_summary_${layer}.csv 1>/dev/null 2>&1 && \
+       ls "\$PUB"/*_niche_labels_${layer}_lambda*.csv 1>/dev/null 2>&1; then
+        for f in "\$PUB"/*_niche_*_${layer}.csv "\$PUB"/*_niche_*_${layer}_lambda*.csv; do
+            if [ -e "\$f" ]; then ln -s "\$f" $outputDir/; fi
+        done
+        if [ "${layer}" = "none" ] && ls "\$PUB"/*_cell_regions.csv 1>/dev/null 2>&1; then
+            ln -s "\$PUB"/*_cell_regions.csv $outputDir/
+        fi
+        echo "Restored ${layer} from published output"
+    else
+        export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
+        export OMP_NUM_THREADS=${task.cpus} OPENBLAS_NUM_THREADS=${task.cpus} MKL_NUM_THREADS=${task.cpus} NUMEXPR_NUM_THREADS=${task.cpus}
+        python ${projectDir}/bin/evaluation/niche_identification.py \\
+            --norm_csv $norm_csv --layer ${layer} \\
+            --hvg_mask $hvgMask \\
+            --metadata_csv $metadataMatrix \\
+            --tissue_annotation "$tissueAnnotation" \\
+            $he_arg \\
+            --pixel_size $pixelSize \\
+            --regions_are_computational ${params.regions_are_computational} \\
+            --lambdas ${params.niche_lambdas} --resolutions ${params.niche_resolutions} \\
+            --k_geom ${params.niche_k_geom} --n_pcs ${params.niche_n_pcs} --max_m ${params.niche_max_m} \\
+            --nonspatial_baseline ${params.niche_nonspatial_baseline} \\
+            --seed ${params.niche_seed} --seed_replicates ${params.niche_seed_replicates} \\
+            --n_threads ${task.cpus} \\
+            --output_dir $outputDir --dataset_name "$datasetName"
+        if [ "${layer}" != "none" ]; then rm -f $outputDir/*_cell_regions.csv; fi
+    fi
+    """
+}
+
+// 5d. Pairwise ARI between the niche partitions of the layers, per setting of
+//     the grid, and the mean ARI of each layer against the others. Runs once,
+//     AFTER every layer of niche_identification.
+process niche_pairwise_ari {
+    label 'python_process'
+    cpus 1
+    memory '8 GB'
+    time '1h'
+
+    input:
+    path nicheLabels
+    val outputDir
+    val datasetName
+
+    output:
+    path "$outputDir/*_niche_pairwise_ari_*.csv"
+    path "$outputDir/*_niche_mean_ari.csv"
+
+    publishDir "${params.output_folder_path}", mode: 'copy'
+
+    script:
+    """
+    mkdir -p $outputDir
+    PUB="${params.output_folder_path}/$outputDir"
+    if [ "${params.restore_published}" = "true" ] && \
+       ls "\$PUB"/*_niche_pairwise_ari_*.csv 1>/dev/null 2>&1 && \
+       ls "\$PUB"/*_niche_mean_ari.csv 1>/dev/null 2>&1; then
+        ln -s "\$PUB"/*_niche_pairwise_ari_*.csv "\$PUB"/*_niche_mean_ari.csv $outputDir/
+        echo "Restored from published output"
+    else
+        export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
+        python ${projectDir}/bin/evaluation/niche_identification.py --pairwise \\
+            --labels_dir . --output_dir $outputDir --dataset_name "$datasetName"
+    fi
+    """
+}
+
 // 6. Create a pathway analysis based on the HVG
 process pathway_analysis_hvg {
     label 'r_process'
@@ -625,6 +734,9 @@ process cell_type_to_colormap {
 //     when their code_version matches the running code. To recompute the
 //     step on new code, move the published evaluation/batch_effect/ folder
 //     aside and set restore_published = false (README, Resuming / caching).
+//     With a non-empty fovSignalArgs (the per-FOV quality-control signal
+//     diagnostic, resolved in the workflow body) the step also fits each
+//     configured signal and writes the signal tables to the same folder.
 process batch_effect_evaluation {
     label 'python_process'
 
@@ -639,6 +751,7 @@ process batch_effect_evaluation {
     val heAlignmentPath
     val pixelSize
     path _normDone
+    val fovSignalArgs
 
     output:
     path "$outputDir/*_batch_effect_summary.csv"
@@ -650,11 +763,15 @@ process batch_effect_evaluation {
     path "$outputDir/*_drift_intercepts.csv", optional: true
     path "$outputDir/*_fov_centers_*.csv", optional: true
     path "$outputDir/*_cell_overview.csv", optional: true
+    path "$outputDir/*_fov_signals.csv", optional: true
+    path "$outputDir/*_signal_drift_summary.csv", optional: true
+    path "$outputDir/*_signal_intercepts.csv", optional: true
 
     publishDir "${params.output_folder_path}", mode: 'copy'
 
     script:
     def he_arg = heAlignmentPath ? "--he_alignment \"${heAlignmentPath}\"" : ""
+    def signals_on = fovSignalArgs ? 'true' : 'false'
     def vc_arg = params.vc_column ? "--vc_column ${params.vc_column}" : ""
     def fe_arg = params.fixed_effect_column ? "--fixed_effect_column ${params.fixed_effect_column}" : ""
     def order_arg = params.fovOrderPath ? "--fov_order \"${params.fovOrderPath}\"" : ""
@@ -665,9 +782,13 @@ process batch_effect_evaluation {
        ls "\$PUB"/*_batch_effect_summary.csv 1>/dev/null 2>&1 && \
        ls "\$PUB"/*_random_intercepts.csv 1>/dev/null 2>&1 && \
        ls "\$PUB"/*_batch_effect_models.pkl 1>/dev/null 2>&1 && \
-       ls "\$PUB"/*_fov_summary.csv 1>/dev/null 2>&1; then
+       ls "\$PUB"/*_fov_summary.csv 1>/dev/null 2>&1 && \
+       { [ "${signals_on}" = "false" ] || ls "\$PUB"/*_signal_drift_summary.csv 1>/dev/null 2>&1; }; then
         ln -s "\$PUB"/*.csv $outputDir/ 2>/dev/null
         ln -s "\$PUB"/*.pkl $outputDir/ 2>/dev/null
+        if [ "${signals_on}" = "false" ]; then
+            rm -f $outputDir/*_fov_signals.csv $outputDir/*_signal_drift_summary.csv $outputDir/*_signal_intercepts.csv
+        fi
         echo "Restored from published output"
     else
         export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
@@ -689,6 +810,7 @@ process batch_effect_evaluation {
             $vc_arg \\
             $fe_arg \\
             $order_arg \\
+            $fovSignalArgs \\
             --n_jobs ${task.cpus} \\
             --ci_scheme cluster \\
             --use_log
@@ -866,6 +988,9 @@ process generate_report {
     val skipAnnotation
     val skipPathway
     val skipBatchEffect
+    val skipNiche
+    val fovSignalsFlag
+    val reportHvgThreshold
     val normalizations
     val hvgFractions
     val annotationFractions
@@ -874,6 +999,7 @@ process generate_report {
     path _hvgBenchDone
     path _ariDone
     path _pathwayDone
+    path _nicheDone
 
     output:
     path "$outputHtml"
@@ -895,6 +1021,9 @@ process generate_report {
         --skip_annotation $skipAnnotation \\
         --skip_pathway $skipPathway \\
         --skip_batch_effect $skipBatchEffect \\
+        --skip_niche $skipNiche \\
+        --fov_signals $fovSignalsFlag \\
+        --hvg_threshold $reportHvgThreshold \\
         --normalizations "$normalizations" \\
         --hvg_fractions "$hvgFractions" \\
         --annotation_fractions "$annotationFractions" \\
@@ -973,6 +1102,35 @@ params.skip_batch_effect = params.containsKey('skip_batch_effect') ? params.skip
 // fov and order); empty: the FOV index is the rank of the FOV identifier.
 params.fovOrderPath = params.containsKey('fovOrderPath') ? params.fovOrderPath : ''
 
+// Spatial niche identification (BANKSY) on every normalization layer, after
+// the HVG selection. The profiles of nextflow.config set skip_niche (diagnose:
+// true, full: false). The grid: the mixing parameters lambda and the Leiden
+// resolutions, as comma-separated lists; lambda 0 (the own expression alone)
+// is added with niche_nonspatial_baseline. niche_seed_replicates further
+// Leiden seeds are run per setting on the same graph. Set
+// regions_are_computational = true when the tissue annotation is itself
+// computational (BANKSY-derived or vendor-computed labels): the enrichment
+// of the niches within the regions and the region-conditioned NMI with the
+// FOV are then not computed.
+params.skip_niche                = params.containsKey('skip_niche')                ? params.skip_niche                : false
+params.niche_lambdas             = params.containsKey('niche_lambdas')             ? params.niche_lambdas             : '0.2,0.8'
+params.niche_resolutions         = params.containsKey('niche_resolutions')         ? params.niche_resolutions         : '0.5,0.8,1.0'
+params.niche_k_geom              = params.containsKey('niche_k_geom')              ? params.niche_k_geom              : 15
+params.niche_n_pcs               = params.containsKey('niche_n_pcs')               ? params.niche_n_pcs               : 20
+params.niche_max_m               = params.containsKey('niche_max_m')               ? params.niche_max_m               : 1
+params.niche_nonspatial_baseline = params.containsKey('niche_nonspatial_baseline') ? params.niche_nonspatial_baseline : true
+params.niche_seed                = params.containsKey('niche_seed')                ? params.niche_seed                : 1234
+params.niche_seed_replicates     = params.containsKey('niche_seed_replicates')     ? params.niche_seed_replicates     : 1
+params.regions_are_computational = params.containsKey('regions_are_computational') ? params.regions_are_computational : false
+
+// Per-FOV quality-control signal diagnostic of the batch-effect evaluation:
+// off unless fovSignals.enabled = true, and honoured under -profile full only
+// (see the workflow body). A config sets only the keys it changes; the others
+// take their defaults there: the standardized columns for the probe counts
+// and the area, no default for the intensity columns, the transcript table
+// and the unassigned-fraction column.
+params.fovSignals = params.containsKey('fovSignals') ? params.fovSignals : [enabled: false]
+
 workflow {
 
     // ---- Parameters (existing) ----
@@ -1005,6 +1163,50 @@ workflow {
     skip_pathway      = params.skip_pathway ?: false
     skip_hvg_bench    = params.skip_hvg_bench ?: false
     skip_batch_effect = params.skip_batch_effect ?: false
+    skip_niche        = params.skip_niche ?: false
+
+    // ---- Per-FOV quality-control signal diagnostic ----
+    // Part of the full configuration only. The profile in use cannot be
+    // overridden by a config file, so the diagnostic is tied to it here: a
+    // run that enables it under another profile is told so and goes on
+    // without it. signalArgs stays empty when the diagnostic does not run.
+    signalSettings = [
+        enabled                 : false,
+        negativeColumn          : 'total_counts_Negative',
+        systemColumn            : 'total_counts_System',
+        areaColumn              : 'area_um2',
+        intensityColumns        : [],
+        transcriptFile          : '',
+        transcriptFovColumn     : '',
+        transcriptCellColumn    : '',
+        unassignedFractionColumn: '',
+    ] + (params.fovSignals as Map)
+    fov_signals    = signalSettings.enabled.toString().toBoolean()
+    if (fov_signals && !workflow.profile.tokenize(',').contains('full')) {
+        log.warn "params.fovSignals.enabled = true is honoured only with -profile full (the per-FOV signal " +
+                 "diagnostic belongs to the full configuration); skipped under profile '${workflow.profile}'."
+        fov_signals = false
+    }
+    if (fov_signals && skip_batch_effect) {
+        log.warn "params.fovSignals.enabled = true has no effect with skip_batch_effect = true: the per-FOV " +
+                 "signal diagnostic is part of the batch-effect evaluation; skipped."
+        fov_signals = false
+    }
+    signalArgs = ''
+    if (fov_signals) {
+        signalIntensity = (signalSettings.intensityColumns instanceof Collection)
+            ? signalSettings.intensityColumns.join(',') : signalSettings.intensityColumns.toString()
+        signalArgs = "--fov_signals" +
+            " --negative_column '${signalSettings.negativeColumn}'" +
+            " --system_column '${signalSettings.systemColumn}'" +
+            " --area_column '${signalSettings.areaColumn}'" +
+            " --intensity_columns '${signalIntensity}'" +
+            " --transcript_file '${signalSettings.transcriptFile}'" +
+            " --transcript_fov_column '${signalSettings.transcriptFovColumn}'" +
+            " --transcript_cell_column '${signalSettings.transcriptCellColumn}'" +
+            " --unassigned_fraction_column '${signalSettings.unassignedFractionColumn}'"
+        log.info "Per-FOV signal diagnostic: on"
+    }
 
     // ---- Reference annotation for the HVG benchmark (Phase 4b) ----
     // hvg_benchmark needs a set of reference cell-type labels. By default these
@@ -1219,6 +1421,38 @@ workflow {
     }
 
     // ========================================================================
+    // STEP 5c: Spatial niche identification (BANKSY, per layer) and the
+    //          pairwise ARI between layers
+    // ========================================================================
+    // Each layer is clustered on the genes it selects at the configured HVG
+    // threshold. Default: empty channel when the step is skipped, so
+    // generate_report still has something to consume for its `_nicheDone` input.
+    nicheCollected = Channel.empty().collect()
+
+    if (!skip_niche) {
+        nicheHvgMask = selectedHVGCSV.flatMap().filter { f ->
+            def m = (f.name =~ /^top_([0-9.]+)_/)
+            m ? fracKey(m[0][1]) == thresholdKey : false
+        }.first()
+        (nicheSummary, nicheLabels, nicheTables, nicheRegions) = niche_identification(
+            allNormDataCSVChannel,
+            nicheHvgMask,
+            metadataMatrix,
+            tissueAnnotation,
+            heAlignmentPath,
+            pixelSize,
+            outputEval + '/niche',
+            datasetName
+        )
+        (nicheAri, nicheMeanAri) = niche_pairwise_ari(
+            nicheLabels.collect(),
+            outputEval + '/niche',
+            datasetName
+        )
+        nicheCollected = nicheSummary.mix(nicheAri).mix(nicheMeanAri).collect()
+    }
+
+    // ========================================================================
     // STEP 6: Pathway analysis (at the annotation fractions)
     // ========================================================================
     // Default: empty channel when the pathway step is skipped, so generate_report
@@ -1266,7 +1500,7 @@ workflow {
     batchDone = Channel.empty().collect()
 
     if (!skip_batch_effect) {
-        (batchSummary, batchIntercepts, batchModels, batchFovSummary, batchTissueLs, batchDriftComp, batchDriftInt, batchDriftCenters, batchCellOverview) = batch_effect_evaluation(
+        (batchSummary, batchIntercepts, batchModels, batchFovSummary, batchTissueLs, batchDriftComp, batchDriftInt, batchDriftCenters, batchCellOverview, batchFovSignals, batchSignalDrift, batchSignalIntercepts) = batch_effect_evaluation(
             zarrFile,
             nextflowOutputPath,
             technology,
@@ -1276,9 +1510,10 @@ workflow {
             metadataMatrix,
             heAlignmentPath,
             pixelSize,
-            allNormCollected
+            allNormCollected,
+            signalArgs
         )
-        batchDone = batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).collect()
+        batchDone = batchSummary.mix(batchIntercepts).mix(batchFovSummary).mix(batchTissueLs).mix(batchDriftComp).mix(batchDriftInt).mix(batchDriftCenters).mix(batchSignalDrift).collect()
     }
 
     // ========================================================================
@@ -1363,6 +1598,9 @@ workflow {
         skip_annotation ? 'true' : 'false',
         skip_pathway ? 'true' : 'false',
         skip_batch_effect ? 'true' : 'false',
+        skip_niche ? 'true' : 'false',
+        fov_signals ? 'true' : 'false',
+        thresholdKey,
         norms.join(' '),
         hvgFracKeys.join(' '),
         annoFracs.join(' '),
@@ -1370,6 +1608,7 @@ workflow {
         transSummary.mix(transPC1).collect(),
         hvgBenchCollected.ifEmpty([]),
         ariCollected.ifEmpty([]),
-        pathwayDone.ifEmpty([])
+        pathwayDone.ifEmpty([]),
+        nicheCollected.ifEmpty([])
     )
 }
