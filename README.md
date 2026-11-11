@@ -45,11 +45,12 @@ PREPROCESSING LAYER
                                               └──► HVG selection ──► UpSet plot
 
 DIAGNOSTIC LAYER (one evaluation per normalization layer)
-  • FOV batch-effect (OLS / MELM)
+  • FOV batch-effect (OLS / MELM), optionally the per-FOV quality-control signals
   • Transformation / variance stabilization
   • HVG benchmark (per layer × fraction)
   • Pathway representation of the selected HVGs
   • InSituType cell-type annotation ──► annotation agreement (ARI)
+  • Spatial niche identification (BANKSY) ──► four niche diagnostics
 
 DECISION LAYER
   BISTRO_report.html: all diagnostics for this dataset in one report,
@@ -63,8 +64,9 @@ Which of them run is set by `params.normalizations` (default: all eleven;
 
 BISTRO ships two configurations as Nextflow profiles: `diagnose`, the
 lightweight diagnostic configuration recommended for a new dataset (no HVG
-benchmark, annotation only at the configured HVG threshold, `hvgThreshold`,
-0.75 by default), and `full`, the settings used throughout the manuscript. See
+benchmark, no spatial niche identification, annotation only at the configured
+HVG threshold, `hvgThreshold`, 0.75 by default), and `full`, the settings used
+throughout the manuscript. See
 [Configurations](#configurations-the-diagnose-and-full-profiles).
 
 All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
@@ -143,7 +145,7 @@ been tested on Linux.
 ### Python packages
 
 Installed from [`envs/requirements-lock.txt`](envs/requirements-lock.txt),
-which pins all 113 packages including transitive dependencies.
+which pins all 114 packages including transitive dependencies.
 [`envs/environment.yml`](envs/environment.yml) is a readable summary of the
 ~20 packages BISTRO imports directly.
 
@@ -158,6 +160,7 @@ which pins all 113 packages including transitive dependencies.
 | numcodecs | 0.12.1 | | python-igraph | 0.11.8 |
 | xarray | 2024.11.0 | | leidenalg | 0.10.2 |
 | tqdm | 4.66.4 | | upsetplot | 0.9.0 |
+| pybanksy | 1.3.4 | | | |
 
 > **On pandas, and why the install needs `--no-deps`.** The environment that
 > produced the manuscript results holds pandas 2.0.0 together with
@@ -286,7 +289,7 @@ pip install --no-deps -r envs/requirements-lock.txt
 resolver, which is the only way to reproduce the environment the manuscript
 results were computed on; see the note on pandas under
 [Python packages](#python-packages). Because `--no-deps` installs exactly the
-lines in the lock file and nothing else, that file lists all 113 packages
+lines in the lock file and nothing else, that file lists all 114 packages
 including transitive ones.
 
 ### 5. R packages
@@ -359,8 +362,10 @@ bash examples/demo-dataset/run_demo.sh
 ```
 
 That runs four steps: generate the simulated inputs, build the InSituType
-reference, run BISTRO, and verify the output against the injected ground
-truth. It exits non-zero if any check fails.
+reference, run BISTRO with `-profile full`, and verify the output against the
+injected ground truth. It exits non-zero if any check fails. The demo config
+enables the per-FOV quality-control signal diagnostic, and the spatial niche
+identification runs with its default grid.
 
 On an HPC cluster, submit it as a job rather than running it on a login node:
 
@@ -388,7 +393,7 @@ well under the 16 GB allocated, so 8 GB is sufficient; expect a broadly
 similar wall time on any current 4-core desktop.
 
 Both entry points run the same pipeline and the same verification, which
-completes with 20 of 20 checks passing (last verified with
+completes with 24 of 24 checks passing (last verified with
 `run_demo_slurm.sbatch`).
 
 ### Expected output
@@ -397,19 +402,20 @@ Results land in `examples/demo-dataset/demo_output/`:
 
 | Path | Contents |
 |---|---|
-| `BISTRO_report.html` | self-contained HTML report, ~1.1 MB |
+| `BISTRO_report.html` | self-contained HTML report, ~2.3 MB |
 | `decision_summary.csv` | the decision summary of the report as a table |
 | `stages_computed.json` | which stage ran and which the configuration skipped |
 | `norm/` | the 11 normalized count matrices |
 | `hvg/` | per-method HVG tables and selections |
 | `annotation/` | InSituType calls per normalization |
-| `evaluation/batch_effect/` | per layer: response class and fit status, τ², FOV variance share, LRT, ΔBIC, drift statistics |
+| `evaluation/batch_effect/` | per layer: response class and fit status, τ², FOV variance share, LRT, ΔBIC, drift statistics; the per-FOV signal tables |
 | `evaluation/transformation/` | mean–variance slopes |
 | `evaluation/hvg_benchmark/` | clustering stability, coherence, AUROC |
 | `evaluation/annotation_agreement/` | pairwise ARI between normalizations |
+| `evaluation/niche/` | BANKSY niches per normalization and setting, with their diagnostics |
 
 The verification step prints a pass/fail line per check and ends with a
-summary. A correct run reports **20 passed, 0 failed**:
+summary. A correct run reports **24 passed, 0 failed**:
 
 ```
   [CHECK] PASS  All 11 normalization layers produced
@@ -426,10 +432,14 @@ summary. A correct run reports **20 passed, 0 failed**:
             realised slope -0.02331/FOV, recovered -0.02129
   [CHECK] PASS  HVG selection is enriched for the planted markers
             26/40 markers in the top 0.25 (50 genes); p = 1.166e-09
+  [CHECK] PASS  Intensity signal shares the FOV effect of library size
+            simulated with 0.5 of the FOV offset: LRT p = 1.41e-51, cross-signal r = 0.981 (p = 2.70e-11)
   [CHECK] PASS  Annotation recovers the simulated cell types
             ARI = 1.000 over 2000 cells
+  [CHECK] PASS  Niche step wrote every layer and setting
+            11 layers x 9 settings, 99 partitions, 9 pairwise ARI matrices
   ...
-  20 passed, 0 failed, 2 informational, 0 skipped
+  24 passed, 0 failed, 4 informational, 0 skipped
 ```
 
 Exact numbers shift slightly with BLAS threading and package versions; the
@@ -541,7 +551,17 @@ Any other columns are carried through to the metadata CSV untouched.
 > per-FOV random intercepts against the FOV index, so for native-FOV platforms
 > `fov` should increase in the order the instrument imaged the tiles.
 > Rasterized platforms get a row-primary `fov` plus a column-primary `fov_perp`
-> so the two scan directions can be compared.
+> so the two scan directions can be compared. Where a drift is detected, keep
+> the FOV identity as a covariate in your downstream models.
+> The per-FOV quality-control signal diagnostic exists in the full configuration
+> only (`-profile full`) and is off unless `fovSignals.enabled = true` is set:
+> BISTRO then also reports, beside the drift test on raw counts, whether the
+> per-FOV quality-control signals (negative and system probes, intensity, cell
+> area, cell density, transcript assignment) drift with the FOV index and share
+> the FOV effect of library size
+> (`evaluation/batch_effect/<datasetName>_signal_drift_summary.csv`), which
+> tells you whether the drift is confined to the RNA signal on that slide. The
+> lightweight configuration (`-profile diagnose`) never runs it.
 
 ### 2. scRNA-seq reference
 
@@ -572,6 +592,14 @@ Required: the batch-effect model's fixed effect is
 |---|---|
 | `.csv` | a `tissue_annotations` column (`niche` and `banksy_0.8` are accepted and renamed), keyed by a `cell_ID` column or by the unnamed index column, matching `obs` index values |
 | `.geojson` | a QuPath export whose `classification.name` gives the region label; assigned by point-in-polygon against `x_global_um` / `y_global_um` |
+
+The same annotation anchors the spatial niche step: the enrichment of the
+niches within the regions and the NMI between niche and FOV within regions are
+computed against it. When the region labels are themselves computational
+(clusters derived from the expression data, or labels computed by the vendor),
+set `regions_are_computational = true`: the two diagnostics are then not
+computed, since agreement with such labels is not agreement with an
+independent observation of the tissue.
 
 ### 4. H&E alignment matrix
 
@@ -643,6 +671,38 @@ params {
     n_boot_ci            = 200     // bootstrap draws for the intervals of τ² and of the
                                    // FOV variance share (0 = preview, no intervals)
 
+    // ── Per-FOV quality-control signal diagnostic ────────────────────────
+    // Off by default, and honoured under -profile full only (the full
+    // configuration); diagnose never runs it. A config sets the keys it
+    // changes; the values below are the defaults.
+    fovSignals {
+        enabled                  = false
+        negativeColumn           = 'total_counts_Negative'
+        systemColumn             = 'total_counts_System'
+        areaColumn               = 'area_um2'
+        intensityColumns         = []   // no default: name the per-cell intensity columns of your obs
+        transcriptFile           = ''   // optional: a transcript table (CSV or Parquet, one row per
+                                        // transcript) for the assignment fraction
+        transcriptFovColumn      = ''   // its FOV column
+        transcriptCellColumn     = ''   // its cell column
+        unassignedFractionColumn = ''   // optional alternative: a per-FOV unassigned-transcript
+                                        // fraction in obs, used when transcriptFile is empty
+    }
+
+    // ── Spatial niche identification (BANKSY) ────────────────────────────
+    // skip_niche = false          // set by the profiles (diagnose: true,
+                                   // full: false); a value here overrides them
+    niche_lambdas             = '0.2,0.8'       // BANKSY mixing parameters
+    niche_resolutions         = '0.5,0.8,1.0'   // Leiden resolutions
+    niche_nonspatial_baseline = true            // also lambda 0, the own expression alone
+    niche_seed_replicates     = 1               // further Leiden seeds per setting
+    niche_k_geom              = 15              // spatial neighbours
+    niche_n_pcs               = 20              // principal components of the BANKSY matrix
+    niche_max_m               = 1               // highest order of the azimuthal Gabor filter
+    niche_seed                = 1234
+    regions_are_computational = false           // true: the tissue annotation is computational,
+                                                // no enrichment against it
+
     // ── Reference annotation (HVG benchmark, Phase 4b) ───────────────────
     // Optional. Leave empty to use the pipeline's own InSituType output for
     // the `none` normalization at 100% HVG. Must be set to an existing
@@ -657,6 +717,8 @@ params {
     // skip_batch_effect = true    // leave out the batch-effect evaluation, for
                                    // a run whose batch-effect analysis is
                                    // computed afterwards as a pass of its own
+    // skip_niche = false          // spatial niche identification; set by the
+                                   // profiles (diagnose: true, full: false)
     restore_published = true       // skip a step if its outputs already exist
 }
 ```
@@ -666,6 +728,55 @@ and the UpSet plot; `annotation_fractions` says at which of those fractions
 the cell-type annotation and the pathway analysis run. By default that is the
 configured HVG threshold alone (`hvgThreshold`, 0.75 by default), which is the
 only fraction the annotation agreement reads.
+
+### Per-FOV quality-control signals
+
+With `fovSignals.enabled = true` under `-profile full`, the batch-effect
+evaluation also tests the quality-control signals of the run for a FOV effect.
+Each per-cell signal (the negative-probe count, the system-probe count, every
+column of `intensityColumns`, the cell area) is fitted with the mixed model of
+the batch-effect evaluation, with log(1 + value) as the response (log(value)
+for the area), the tissue annotation as the fixed effect and the FOV as the
+random intercept. The two per-FOV signals, the cell density (the number of
+cells of the FOV) and the transcript assignment fraction, are regressed on the
+FOV index with the tissue composition of the FOV as covariates; they need at
+least K + 3 FOVs for K tissue levels. For every signal the diagnostic reports
+the drift of its per-FOV effect on the FOV index, with a Benjamini-Hochberg
+adjusted p-value across the signals of the run, and the correlation across
+FOVs of that effect with the FOV effect of library size on raw counts.
+
+A signal that is enabled but has no column and no default is skipped with a
+warning that names it and the key to set; so is a signal whose column is not
+in `obs`. The run does not fail. Enabled under a profile other than `full`,
+the diagnostic is skipped with a warning that names the key and the profile.
+
+The assignment fraction is read from a transcript table (`transcriptFile`
+with `transcriptFovColumn` and `transcriptCellColumn`: the rows of the FOV
+with a cell identifier over the rows of the FOV; an empty value, 0, -1 or
+`UNASSIGNED` marks an unassigned transcript, and every row of the table
+counts, so filter the table to the transcripts that should count beforehand)
+or, without a table, from `unassignedFractionColumn`. When `obs` holds a
+column named like `transcriptFovColumn`, its values are mapped to the FOV
+identifiers of the run. BISTRO does not compute per-cell intensities from
+images: compute them once and name the column in `intensityColumns`.
+
+### Spatial niches
+
+After the HVG selection, each normalization layer is clustered into cellular
+niches with BANKSY on the genes it selects at `hvgThreshold`: the BANKSY
+matrix of each mixing parameter of `niche_lambdas` (the own expression, the
+neighbour mean and the azimuthal Gabor filter term over `niche_k_geom`
+spatial neighbours) is reduced to `niche_n_pcs` principal components and
+clustered with Leiden at each resolution of `niche_resolutions`. Four
+diagnostics are written per partition: the enrichment of the niches within
+the tissue regions (summarized by the NMI between niche and region and by the
+mean over regions of the largest log2 enrichment), the spatial continuity
+(CHAOS), the pairwise ARI between the layers at the same setting, and the NMI
+between niche and FOV within regions that span at least two FOVs. The step
+needs `x_global_um` and `y_global_um` in the metadata and the pybanksy
+package. Its resources are requested in `run_BISTRO.nf` (4 CPUs, 64 GB and
+6 hours per layer); override them with `withName: 'niche_identification'` in
+the `process` block of your config.
 
 ### Negative controls and the InSituType background
 
@@ -726,30 +837,34 @@ ways out.
 `nextflow.config` at the repository root defines two profiles, selected with
 `-profile`:
 
-| Profile | HVG benchmark | Annotation and pathway analysis | Use |
-|---|---|---|---|
-| `diagnose` | skipped (`skip_hvg_bench = true`) | at the configured HVG threshold only (`annotation_fractions = 'threshold'`, that is `hvgThreshold`, 0.75 by default) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
-| `full` | run (`skip_hvg_bench = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the settings used throughout the manuscript |
+| Profile | HVG benchmark | Spatial niches | Annotation and pathway analysis | Use |
+|---|---|---|---|---|
+| `diagnose` | skipped (`skip_hvg_bench = true`) | skipped (`skip_niche = true`) | at the configured HVG threshold only (`annotation_fractions = 'threshold'`, that is `hvgThreshold`, 0.75 by default) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
+| `full` | run (`skip_hvg_bench = false`) | run (`skip_niche = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the settings used throughout the manuscript |
 
 Both run every layer of `normalizations`, the batch-effect evaluation, the
 transformation analysis, HVG selection at every fraction of `hvg_fractions`,
-the annotation agreement and the report with its decision summary.
+the annotation agreement and the report with its decision summary. The
+per-FOV quality-control signal diagnostic is available under `full` only, and
+runs there when the dataset config sets `fovSignals.enabled = true`.
 
 ```bash
 nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
 nextflow run run_BISTRO.nf -c my_dataset.config -profile full
 ```
 
-Without `-profile` the workflow defaults apply: the benchmark runs and the
+Without `-profile` the workflow defaults apply: the benchmark and the niche
+identification run, the per-FOV signal diagnostic does not, and the
 annotation is computed at the configured HVG threshold (`hvgThreshold`, 0.75
 by default) and, because the benchmark takes it as its reference labels, at
 `1.0`. This default is neither configuration: use `-profile full` to reproduce
 the manuscript and `-profile diagnose` for a new dataset.
 
 Precedence: a profile is applied when `nextflow.config` is read, before the
-`-c` files, so a dataset config that sets `skip_hvg_bench` or
+`-c` files, so a dataset config that sets `skip_hvg_bench`, `skip_niche` or
 `annotation_fractions` itself overrides the profile (the sample configs keep
-both lines commented). `annotation_fractions` takes the sentinels `threshold`
+`skip_hvg_bench` and `annotation_fractions` commented and leave `skip_niche`
+unset). `annotation_fractions` takes the sentinels `threshold`
 and `all` for the same reason: the profile cannot read the `hvgThreshold` or
 `hvg_fractions` of a config applied after it, so `run_BISTRO.nf` resolves them.
 The report records which stages ran in `stages_computed.json` (see
@@ -874,9 +989,15 @@ sub-directory names declared in the config:
 ├── plots/                               # UpSet, pathway, GSVA, spatial plots
 └── evaluation/
     ├── batch_effect/                    # per-layer summary (class, status, OLS + MELM), random intercepts, FOV summary
+    │   ├── *_fov_signals.csv            # only with fovSignals.enabled = true under -profile full:
+    │   ├── *_signal_drift_summary.csv   #   per-FOV signal table, one row per signal (FOV effect, drift,
+    │   └── *_signal_intercepts.csv      #   correlation with library size), per-FOV series of each signal
     ├── transformation/                  # mean–variance, PC1 correlation, transform summary
     ├── hvg_benchmark/                   # per-layer × per-fraction clustering / coherence / AUROC
-    └── annotation_agreement/            # pairwise ARI between normalizations
+    ├── annotation_agreement/            # pairwise ARI between normalizations
+    └── niche/                           # per layer and setting: niche labels, enrichment and count tables;
+                                         #   per layer: summary, stability, seed replicates, FOV table, timing;
+                                         #   pairwise ARI between layers per setting, mean ARI, cell regions
 ├── decision_summary.csv                 # decision layer: the decision summary as a table
 ├── stages_computed.json                 # decision layer: which stage ran and which the configuration skipped
 └── BISTRO_report.html                   # decision layer: all diagnostics for this dataset in one self-contained report
@@ -921,13 +1042,20 @@ report section and of every decision block.
 The report opens with a decision summary, the output of the decision layer:
 the recommendation bands of Supplementary Table 2 of the manuscript applied to
 the diagnostics of this dataset, each positioned against the same quantity on
-the benchmark slides. It has six blocks: field of view (FOV) drift, with its
+the benchmark slides. It has seven blocks: field of view (FOV) drift, with its
 band and recommended action; residual FOV effect by normalization; variance
 stabilization; normalization by analytical goal; highly variable gene (HVG)
-threshold; and a caveat on annotation agreement. A block whose inputs the run
+threshold; a caveat on annotation agreement; and the spatial niches, ranked
+per normalization by each niche diagnostic at one setting of the grid, without
+an action band. A block whose inputs the run
 did not write (for example the HVG benchmark under `skip_hvg_bench = true`) is
 reported as not computed, with the reason, and that status agrees with
-`stages_computed.json`. The same rows are written to
+`stages_computed.json`. Block 1 also lists the per-FOV quality-control signals
+when the run computed them (the full configuration with
+`fovSignals.enabled = true`: drift r, adjusted p and the correlation of their
+FOV effect with that of library size), as descriptive evidence without a band,
+since the benchmark reference carries no distribution for them. The same rows
+are written to
 `decision_summary.csv` beside the report, with the columns `block`,
 `quantity`, `dataset_value`, `benchmark_median`, `benchmark_min`,
 `benchmark_max`, `percentile_rank`, `band`, `evidence_class`, `recommendation`
@@ -939,16 +1067,19 @@ here with a sidecar `.json` that records the pipeline commits, the cohort and
 the status of the table; the current table is provisional (20 of the 21
 benchmark slides). Set `params.benchmarkReference` in the config to use another
 table. The Supplementary Table 2 constants are in
-`bin/report/decision_bands.json`. Each block carries the class of evidence it
-provides (column `evidence_class`): `statistical`, a property of the data
+`bin/report/decision_bands.json`. Each row states what its diagnostic measures
+(column `evidence_class`): `statistical`, a property of the data
 representation itself, before any clustering or annotation (FOV drift,
 residual FOV effect, variance stabilization); `internal`, the internal
 consistency of a pipeline or the agreement between pipelines, measured without
 any independent observation of the tissue (normalization by goal, HVG
-threshold, annotation agreement). Neither establishes biological correctness.
-External validity, agreement with an independent observation of the same
-tissue such as H&E morphology or pathologist annotations, is not computed by
-BISTRO.
+threshold, annotation agreement, and the continuity, agreement and FOV rows of
+the spatial niches); `external`, agreement with an independent observation of
+the same tissue supplied by the user (the enrichment rows of the spatial
+niches). External validity, agreement with an independent observation of the
+same tissue, is computed only for the spatial niches and only where the user
+supplies region annotations that are not themselves computational (block 7);
+no other block computes it.
 
 ---
 

@@ -73,9 +73,11 @@ dependencies:
       - shapely==2.0.4
 
       # ---- Graph / clustering -----------------------------------------------
-      # Leiden clustering in the HVG benchmark.
+      # Leiden clustering in the HVG benchmark and in the niche step.
       - python-igraph==0.11.8
       - leidenalg==0.10.2
+      # BANKSY neighbour graphs of the spatial niche identification.
+      - pybanksy==1.3.4
 
       # ---- Array / IO -------------------------------------------------------
       - zarr==2.15.0
