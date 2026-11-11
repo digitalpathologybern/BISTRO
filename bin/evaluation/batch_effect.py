@@ -48,6 +48,24 @@ Outputs
       Per-tissue-region mean and standard deviation of library size,
       computed on raw counts. Used for the tissue barplot in the HTML report.
 
+  With --fov_signals (the per-FOV quality-control signal diagnostic):
+
+  {dataset}_fov_signals.csv
+      Per FOV: the FOV index (fov_rank), the cell density (n_cells), the mean
+      of each configured per-cell signal column, the tissue composition and,
+      when configured, the transcript assignment fraction.
+
+  {dataset}_signal_drift_summary.csv
+      One row per signal: the FOV variance and its likelihood-ratio test
+      (per-cell signals, the mixed model of the stage with the signal as the
+      response), the drift on the FOV index with its Benjamini-Hochberg
+      adjusted p-value, and the correlation of the signal's FOV effect with
+      that of library size (cross_signal_r).
+
+  {dataset}_signal_intercepts.csv
+      Per FOV and signal: the REML random intercept (per-cell signals) or the
+      residual given the tissue composition (per-FOV signals).
+
 Usage
 -----
     python batch_effect.py \\
@@ -1197,6 +1215,593 @@ def compute_drift_comparison(sd_obj, dataset_name, technology,
 
 
 # ============================================================================
+# Per-FOV quality-control signals
+# ============================================================================
+# An optional diagnostic of the stage: beside the library size, the signals a
+# run records per cell (negative-probe and system-probe counts, intensity
+# columns, cell area) and per FOV (cell density, transcript assignment
+# fraction) are tested for a FOV effect, for a drift along the FOV index and
+# for a FOV effect shared with library size.
+
+# Response of each per-cell signal: log(1 + c) for counts and intensities,
+# log(a) for the area.
+SIGNAL_TRANSFORMS = {'negative': 'log1p', 'system': 'log1p',
+                     'intensity': 'log1p', 'area': 'log'}
+# Key of params.fovSignals that names the column of each signal.
+SIGNAL_CONFIG_KEYS = {'negative': 'negativeColumn', 'system': 'systemColumn',
+                      'area': 'areaColumn', 'intensity': 'intensityColumns'}
+# Cell identifiers of a transcript table that mark an unassigned transcript.
+UNASSIGNED_CELL_VALUES = ('', '0', '-1', 'UNASSIGNED')
+COMPOSITION_PREFIX = 'tissue_frac['
+SIGNAL_STATUS_FITTED = 'fitted'
+SIGNAL_STATUS_NOT_AVAILABLE = 'not_available'
+SIGNAL_STATUS_NOT_ESTIMABLE = 'not_estimable'
+
+
+def _signal_warning(text):
+    print(f"  WARNING: fovSignals: {text}")
+
+
+def resolve_signal_columns(obs_columns, negative_column='', system_column='',
+                           area_column='', intensity_columns=()):
+    """
+    The per-cell signals to fit, one entry per signal with a column in obs:
+    a list of dicts with signal, column and transform.
+
+    A signal whose key is empty, or whose column is not in obs, is left out
+    with a warning that names the signal and the key of params.fovSignals to
+    set. An empty intensity list gives the same warning for the intensity
+    signal. Never an error.
+    """
+    obs_columns = set(obs_columns)
+    signals = []
+    for signal, column in (('negative', negative_column),
+                           ('system', system_column)):
+        key = SIGNAL_CONFIG_KEYS[signal]
+        if not column:
+            _signal_warning(f"no column for the {signal} signal "
+                            f"(set params.fovSignals.{key}); skipped")
+        elif column not in obs_columns:
+            _signal_warning(f"column '{column}' of the {signal} signal is not "
+                            f"in obs (params.fovSignals.{key}); skipped")
+        else:
+            signals.append({'signal': signal, 'column': column,
+                            'transform': SIGNAL_TRANSFORMS[signal]})
+    intensity_columns = [c for c in (intensity_columns or []) if c]
+    if not intensity_columns:
+        _signal_warning("no column for the intensity signal "
+                        "(set params.fovSignals.intensityColumns); skipped")
+    for column in intensity_columns:
+        if column not in obs_columns:
+            _signal_warning(f"column '{column}' of the intensity signal is not "
+                            f"in obs (params.fovSignals.intensityColumns); skipped")
+        else:
+            signals.append({'signal': f'intensity_{column}', 'column': column,
+                            'transform': SIGNAL_TRANSFORMS['intensity']})
+    if not area_column:
+        _signal_warning("no column for the area signal "
+                        "(set params.fovSignals.areaColumn); skipped")
+    elif area_column not in obs_columns:
+        _signal_warning(f"column '{area_column}' of the area signal is not in "
+                        f"obs (params.fovSignals.areaColumn); skipped")
+    else:
+        signals.append({'signal': 'area', 'column': area_column,
+                        'transform': SIGNAL_TRANSFORMS['area']})
+    return signals
+
+
+def _blank_to_missing(labels):
+    """A blank label is a missing label, as in the per-layer evaluation."""
+    if pd.api.types.is_numeric_dtype(labels):
+        return labels
+    return labels.astype(object).where(labels.astype(str).str.strip() != '', np.nan)
+
+
+def _transform_signal(values, transform):
+    values = pd.to_numeric(pd.Series(np.asarray(values)), errors='coerce').to_numpy(dtype=float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.log1p(values) if transform == 'log1p' else np.log(values)
+
+
+def bh_adjust(p):
+    """Benjamini-Hochberg adjusted p values; NaN stays NaN and is outside the family."""
+    p = np.asarray(p, dtype=float)
+    out = np.full(p.shape, np.nan)
+    ok = np.isfinite(p)
+    m = int(ok.sum())
+    if m == 0:
+        return out
+    order = np.argsort(p[ok])
+    ranked = p[ok][order] * m / np.arange(1, m + 1)
+    ranked = np.minimum.accumulate(ranked[::-1])[::-1]
+    adjusted = np.empty(m)
+    adjusted[order] = np.minimum(ranked, 1.0)
+    out[ok] = adjusted
+    return out
+
+
+def signal_drift(series, fov_order=None):
+    """
+    Ordinary least-squares regression of a per-FOV series on the FOV index
+    (fov_index_of: the rank of the FOV among those of the series, by
+    identifier or by fov_order) and on the identifier itself. series is
+    indexed by the FOV identifier. Returns the eight drift columns.
+    """
+    from scipy.stats import linregress
+
+    series = series.sort_index()
+    ident = series.index.to_numpy(dtype=float)
+    rank = fov_index_of(series.index, fov_order).reindex(
+        series.index.astype(int)).to_numpy(dtype=float)
+    values = series.to_numpy(dtype=float)
+    out = {}
+    for suffix, x in (('', rank), ('_fovid', ident)):
+        m = np.isfinite(values) & np.isfinite(x)
+        if m.sum() <= 2 or np.std(values[m]) == 0 or np.std(x[m]) == 0:
+            stats = (np.nan,) * 4
+        else:
+            res = linregress(x[m], values[m])
+            stats = (res.rvalue, res.pvalue, res.slope, res.stderr)
+        out.update({f'drift_pearson_r{suffix}': stats[0],
+                    f'drift_pearson_p{suffix}': stats[1],
+                    f'drift_slope{suffix}': stats[2],
+                    f'drift_slope_se{suffix}': stats[3]})
+    return out
+
+
+def fit_signal_melm(frame, tissue_column='tissue_annotations', fov_column='fov',
+                    vc_column=None, fit_kwargs=None):
+    """
+    The mixed model of the stage with a per-cell signal as the response:
+    frame['y'] on the fixed effect tissue_column with a FOV random intercept
+    (FOVs nested in vc_column when given), fitted with ML (likelihood-ratio
+    test, delta BIC) and REML (variance components, per-FOV intercepts). No
+    bootstrap.
+
+    Cells without a label, a FOV or a finite response are left out. Returns
+    (row, intercepts): the statistics of the fit and the REML intercepts as a
+    Series indexed by the FOV identifier, or None when the signal has no
+    variance or fewer than three FOVs (status not_available).
+    """
+    fit_kwargs = MELM_FIT_KWARGS if fit_kwargs is None else fit_kwargs
+    nested = bool(vc_column and vc_column in frame.columns)
+    d = pd.DataFrame({'y': pd.to_numeric(frame['y'], errors='coerce').to_numpy(dtype=float),
+                      'tissue': _blank_to_missing(frame[tissue_column]).to_numpy(),
+                      'fov': frame[fov_column].to_numpy()})
+    if nested:
+        d['vc'] = _blank_to_missing(frame[vc_column]).to_numpy()
+    d['y'] = d['y'].replace([np.inf, -np.inf], np.nan)
+    d = d.dropna().copy()
+    row = {'n_cells': int(len(d)), 'n_fov': int(d['fov'].nunique()),
+           'n_tissue_levels': int(d['tissue'].nunique())}
+    if len(d) == 0 or d['y'].std() == 0 or row['n_fov'] < 3:
+        row['status'] = SIGNAL_STATUS_NOT_AVAILABLE
+        return row, None
+    d['tissue'] = d['tissue'].astype(str).astype('category')
+    d['fov'] = d['fov'].astype(int)
+    d['fov_complete'] = 'FOV' + d['fov'].astype(str)
+    formula = 'y ~ C(tissue)' if row['n_tissue_levels'] > 1 else 'y ~ 1'
+    if nested:
+        d['vc'] = d['vc'].astype(str).astype('category')
+        if (d.groupby('fov_complete')['vc'].nunique() > 1).any():
+            raise ValueError(f"FOVs must be nested in '{vc_column}'")
+        group_col, vc_formula = 'vc', {'fov': '0 + C(fov_complete)'}
+    else:
+        group_col, vc_formula = 'fov_complete', None
+
+    def _fit(reml, vc=vc_formula):
+        return smf.mixedlm(formula=formula, groups=d[group_col], data=d,
+                           re_formula='~1', vc_formula=vc).fit(reml=reml, **fit_kwargs)
+
+    ols = smf.ols(formula=formula, data=d).fit()
+    ml = _fit(reml=False)
+    reml = _fit(reml=True)
+    if nested:
+        no_fov = _fit(reml=False, vc=None)
+        bic_no_fov = no_fov.bic
+        tau2 = float(reml.vcomp[0])
+    else:
+        no_fov = ols
+        bic_no_fov = ols.info_criteria('bic', dk_params=1)
+        tau2 = float(reml.cov_re.iloc[0, 0])
+    row.update({
+        'status': SIGNAL_STATUS_FITTED,
+        'var_random_intercept_reml': tau2,
+        'sigma2_reml': float(reml.scale),
+        'lrt_statistic': max(float(2 * (ml.llf - no_fov.llf)), 0.0),
+        'lrt_pvalue': lrt_pvalue(no_fov, ml, n_vc=1),
+        'delta_bic': float(bic_no_fov - ml.bic),
+        'converged_ml': bool(ml.converged),
+        'converged_reml': bool(reml.converged),
+    })
+    re_df = _fov_random_effects(reml, 'vc' if nested else None)
+    intercepts = pd.Series(re_df['random_intercept'].to_numpy(dtype=float),
+                           index=re_df['fov'].to_numpy()).sort_index()
+    return row, intercepts
+
+
+def _residualize(y, X):
+    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    return y - X @ beta
+
+
+def fit_fov_level_signal(table, z_column, library_intercepts=None, fov_order=None):
+    """
+    Drift of a signal that exists per FOV (cell density, assignment
+    fraction): ordinary least squares of z on the FOV index with the tissue
+    composition of the FOV as covariates, the most frequent tissue level left
+    out as the reference. Fitted only with at least K + 3 FOVs for K tissue
+    levels; otherwise the row carries the status not_estimable.
+
+    The drift is the coefficient of the FOV index with its standard error
+    and p value, and the partial correlation of z with the index given the
+    composition. The cross-signal readout is the partial correlation of z
+    with library_intercepts (per-FOV, indexed by FOV) given the composition.
+    Returns (row, series): the series is the residual of z on the composition.
+    """
+    import statsmodels.api as sm
+    from scipy.stats import t as t_dist
+
+    comp = [c for c in table.columns if c.startswith(COMPOSITION_PREFIX)]
+    d = table[['fov', z_column] + comp].replace([np.inf, -np.inf], np.nan)
+    d = d.dropna(subset=[z_column]).copy()
+    if comp:
+        d = d[d[comp].notna().all(axis=1)]
+    comp = [c for c in comp if d[c].abs().sum() > 0]
+    k = len(comp)
+    row = {'n_cells': np.nan, 'n_fov': int(len(d)), 'n_tissue_levels': k}
+    if len(d) == 0 or d[z_column].std() == 0:
+        row['status'] = SIGNAL_STATUS_NOT_AVAILABLE
+        return row, None
+    if len(d) < k + 3:
+        row['status'] = SIGNAL_STATUS_NOT_ESTIMABLE
+        row['note'] = f"{len(d)} FOVs for {k} tissue levels: fewer than K + 3"
+        return row, None
+    d = d.sort_values('fov')
+    reference = max(comp, key=lambda c: d[c].sum()) if comp else None
+    covariates = [c for c in comp if c != reference]
+    fovs = d['fov'].astype(int).to_numpy()
+    rank = fov_index_of(fovs, fov_order).reindex(fovs).to_numpy(dtype=float)
+    ident = fovs.astype(float)
+    z = d[z_column].to_numpy(dtype=float)
+    C = np.column_stack([np.ones(len(d))] + [d[c].to_numpy(dtype=float) for c in covariates])
+    X = np.column_stack([C[:, :1], rank, C[:, 1:]])
+    if np.linalg.matrix_rank(X) < X.shape[1]:
+        row['status'] = SIGNAL_STATUS_NOT_ESTIMABLE
+        row['note'] = ('the composition covariates are collinear with the '
+                       'FOV index or with each other')
+        return row, None
+    res = sm.OLS(z, X).fit()
+    z_res = _residualize(z, C)
+    row.update({
+        'status': SIGNAL_STATUS_FITTED,
+        'drift_pearson_r': float(np.corrcoef(z_res, _residualize(rank, C))[0, 1]),
+        'drift_pearson_p': float(res.pvalues[1]),
+        'drift_slope': float(res.params[1]),
+        'drift_slope_se': float(res.bse[1]),
+        'note': (f"reference tissue level {reference[len(COMPOSITION_PREFIX):-1]}"
+                 if reference else ''),
+    })
+    Xi = np.column_stack([C[:, :1], ident, C[:, 1:]])
+    if np.linalg.matrix_rank(Xi) == Xi.shape[1]:
+        res_id = sm.OLS(z, Xi).fit()
+        row.update({
+            'drift_pearson_r_fovid': float(np.corrcoef(z_res, _residualize(ident, C))[0, 1]),
+            'drift_pearson_p_fovid': float(res_id.pvalues[1]),
+            'drift_slope_fovid': float(res_id.params[1]),
+            'drift_slope_se_fovid': float(res_id.bse[1]),
+        })
+    if library_intercepts is not None:
+        ls = library_intercepts.reindex(fovs).to_numpy(dtype=float)
+        m = np.isfinite(ls)
+        if m.sum() >= k + 3:
+            a, b = _residualize(z[m], C[m]), _residualize(ls[m], C[m])
+            if a.std() > 0 and b.std() > 0:
+                r = float(np.corrcoef(a, b)[0, 1])
+                dof = int(m.sum()) - C.shape[1] - 1
+                t_stat = r * np.sqrt(dof / max(1e-300, 1 - r * r))
+                row.update({'cross_signal_r': r,
+                            'cross_signal_p': float(2 * t_dist.sf(abs(t_stat), dof)),
+                            'cross_signal_n_fov': int(m.sum())})
+    return row, pd.Series(z_res, index=fovs)
+
+
+def _cross_signal(intercepts, library_intercepts):
+    """Pearson correlation across FOVs of a signal's intercepts with the
+    library-size intercepts of the raw-count layer."""
+    out = {'cross_signal_r': np.nan, 'cross_signal_p': np.nan, 'cross_signal_n_fov': 0}
+    if library_intercepts is None:
+        return out
+    joined = pd.concat([intercepts.rename('u'), library_intercepts.rename('ls')],
+                       axis=1, join='inner').dropna()
+    out['cross_signal_n_fov'] = int(len(joined))
+    if len(joined) <= 2 or joined['u'].std() == 0 or joined['ls'].std() == 0:
+        return out
+    r, p = pearsonr(joined['u'], joined['ls'])
+    out.update({'cross_signal_r': float(r), 'cross_signal_p': float(p)})
+    return out
+
+
+def _transcript_chunks(path, columns, chunk_rows=5_000_000):
+    """The requested columns of a transcript table (CSV, optionally
+    compressed, or Parquet), in row chunks."""
+    if path.lower().endswith(('.parquet', '.pq')):
+        import pyarrow.parquet as pq
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=chunk_rows,
+                                                       columns=columns):
+            yield batch.to_pandas()
+    else:
+        sep = '\t' if path.lower().endswith(('.tsv', '.tsv.gz', '.txt', '.txt.gz')) else ','
+        yield from pd.read_csv(path, usecols=columns, sep=sep, chunksize=chunk_rows,
+                               low_memory=False)
+
+
+def _as_text(values):
+    if values.dtype == object and len(values) and isinstance(values.iloc[0], bytes):
+        return values.str.decode('utf-8')
+    return values.astype(str)
+
+
+def assignment_fraction_per_fov(obs, fov_column='fov', transcript_file='',
+                                transcript_fov_column='',
+                                transcript_cell_column='',
+                                unassigned_fraction_column=''):
+    """
+    Per-FOV transcript assignment fraction, as a Series indexed by the FOV
+    identifier of the run, with the text that names its source; (None, '')
+    when it is not configured.
+
+    From a transcript table (one row per transcript): the rows of the FOV
+    whose cell identifier is not one of UNASSIGNED_CELL_VALUES over the rows
+    of the FOV. Every row of the table counts. The FOV of a row is read from
+    transcript_fov_column; when obs holds a column of that name, its values
+    are mapped one to one to the FOV identifiers of the run. Without a
+    table, from unassigned_fraction_column of obs: one minus its mean over
+    the cells of the FOV.
+    """
+    key = 'transcriptFile or params.fovSignals.unassignedFractionColumn'
+    fovs = pd.Index(np.sort(obs[fov_column].dropna().astype(int).unique()))
+    if transcript_file:
+        missing = [name for name, value in (('transcriptFovColumn', transcript_fov_column),
+                                            ('transcriptCellColumn', transcript_cell_column))
+                   if not value]
+        if missing:
+            _signal_warning("the transcript table of the assignment signal needs "
+                            + ' and '.join(f"params.fovSignals.{m}" for m in missing)
+                            + "; skipped")
+            return None, ''
+        if not os.path.exists(transcript_file):
+            _signal_warning(f"transcript table '{transcript_file}' of the assignment "
+                            f"signal not found (params.fovSignals.transcriptFile); skipped")
+            return None, ''
+        to_fov = None
+        if transcript_fov_column in obs.columns and transcript_fov_column != fov_column:
+            pairs = obs[[transcript_fov_column, fov_column]].dropna().drop_duplicates()
+            if pairs[transcript_fov_column].duplicated().any() \
+                    or pairs[fov_column].duplicated().any():
+                _signal_warning(f"'{transcript_fov_column}' and '{fov_column}' are not "
+                                f"one to one in obs; the assignment signal is skipped")
+                return None, ''
+            to_fov = dict(zip(pairs[transcript_fov_column].astype(str),
+                              pairs[fov_column].astype(int)))
+        total, assigned = {}, {}
+        for chunk in _transcript_chunks(transcript_file,
+                                        [transcript_fov_column, transcript_cell_column]):
+            cell = chunk[transcript_cell_column]
+            if pd.api.types.is_numeric_dtype(cell):
+                has_cell = (cell.notna() & (cell != 0) & (cell != -1)).to_numpy()
+            else:
+                text = _as_text(cell.fillna('')).str.strip()
+                has_cell = (~text.str.upper().isin(UNASSIGNED_CELL_VALUES)).to_numpy()
+            keys = chunk[transcript_fov_column]
+            keys = keys.astype('Int64').astype(str) if pd.api.types.is_float_dtype(keys) \
+                else _as_text(keys)
+            counts = pd.DataFrame({'key': keys.to_numpy(), 'has_cell': has_cell}) \
+                .groupby('key')['has_cell'].agg(['size', 'sum'])
+            for name, (n, n_cell) in counts.iterrows():
+                total[name] = total.get(name, 0) + int(n)
+                assigned[name] = assigned.get(name, 0) + int(n_cell)
+        rows = {}
+        for name, n in total.items():
+            if to_fov is not None:
+                fov = to_fov.get(name)
+            else:
+                try:
+                    fov = int(float(name))
+                except ValueError:
+                    fov = None
+            if fov is not None and n > 0:
+                rows[fov] = assigned[name] / n
+        fraction = pd.Series(rows, dtype=float).reindex(fovs)
+        if fraction.notna().sum() == 0:
+            _signal_warning(f"no FOV of '{transcript_file}' ({transcript_fov_column}) "
+                            f"matches a FOV of the run; the assignment signal is skipped")
+            return None, ''
+        return fraction, f'transcript table {os.path.basename(transcript_file)}'
+    if unassigned_fraction_column:
+        if unassigned_fraction_column not in obs.columns:
+            _signal_warning(f"column '{unassigned_fraction_column}' of the assignment "
+                            f"signal is not in obs "
+                            f"(params.fovSignals.unassignedFractionColumn); skipped")
+            return None, ''
+        values = pd.to_numeric(obs[unassigned_fraction_column], errors='coerce')
+        per_fov = values.groupby(obs[fov_column].astype('Int64')).mean()
+        per_fov.index = per_fov.index.astype(int)
+        return (1.0 - per_fov).reindex(fovs), f'obs column {unassigned_fraction_column}'
+    _signal_warning(f"no transcript table and no column for the assignment signal "
+                    f"(set params.fovSignals.{key}); skipped")
+    return None, ''
+
+
+def compute_fov_signal_table(obs, signals, tissue_column='tissue_annotations',
+                             fov_column='fov', fov_order=None, assigned=None):
+    """
+    The per-FOV signal table: fov, fov_rank (the FOV index), n_cells (the
+    cell density: the cells carrying that FOV label), the mean of each
+    per-cell signal column (mean_<signal>; NaN when the column holds no
+    signal on the slide), the tissue composition (tissue_frac[<level>]: the
+    fraction of the labelled cells of the FOV per level of tissue_column)
+    and, when assigned is given, assigned_fraction.
+    """
+    cells = obs[obs[fov_column].notna()]
+    fov = cells[fov_column].astype(int)
+    fovs = np.sort(fov.unique())
+    table = pd.DataFrame({'fov': fovs})
+    table['fov_rank'] = fov_index_of(fovs, fov_order).reindex(fovs).to_numpy()
+    table['n_cells'] = fov.groupby(fov.to_numpy()).size().reindex(fovs).to_numpy()
+    for entry in signals:
+        values = pd.to_numeric(cells[entry['column']], errors='coerce')
+        mean = values.groupby(fov.to_numpy()).mean().reindex(fovs).to_numpy()
+        if np.nansum(np.abs(values.to_numpy(dtype=float))) == 0:
+            mean = np.full(len(fovs), np.nan)
+        table[f"mean_{entry['signal']}"] = mean
+    tissue = _blank_to_missing(cells[tissue_column])
+    labelled = tissue.notna().to_numpy()
+    counts = pd.crosstab(fov.to_numpy()[labelled],
+                         tissue.to_numpy()[labelled].astype(str))
+    fractions = counts.div(counts.sum(axis=1), axis=0).reindex(fovs)
+    for level in fractions.columns:
+        table[f'{COMPOSITION_PREFIX}{level}]'] = fractions[level].to_numpy()
+    if assigned is not None:
+        table['assigned_fraction'] = assigned.reindex(fovs).to_numpy()
+    return table
+
+
+SIGNAL_SUMMARY_COLUMNS = [
+    'dataset', 'technology', 'signal', 'signal_kind', 'column',
+    'response_transform', 'status', 'n_cells', 'n_fov', 'n_tissue_levels',
+    'var_random_intercept_reml', 'sigma2_reml', 'lrt_statistic', 'lrt_pvalue',
+    'delta_bic', 'converged_ml', 'converged_reml',
+    'drift_pearson_r', 'drift_pearson_p', 'drift_slope', 'drift_slope_se',
+    'drift_axis', 'drift_pearson_r_fovid', 'drift_pearson_p_fovid',
+    'drift_slope_fovid', 'drift_slope_se_fovid', 'drift_p_adjusted',
+    'cross_signal_r', 'cross_signal_p', 'cross_signal_p_adjusted',
+    'cross_signal_n_fov', 'note', 'code_version',
+]
+
+
+def evaluate_fov_signals(obs, dataset_name, technology, output_dir,
+                         library_intercepts=None,
+                         tissue_column='tissue_annotations', fov_column='fov',
+                         vc_column=None, fov_order=None,
+                         negative_column='', system_column='', area_column='',
+                         intensity_columns=(), transcript_file='',
+                         transcript_fov_column='', transcript_cell_column='',
+                         unassigned_fraction_column='', code_version=None):
+    """
+    The per-FOV quality-control signal diagnostic of one run.
+
+    Per-cell signals (negative-probe counts, system-probe counts, each
+    intensity column, cell area): fit_signal_melm on log(1 + c), or log(a)
+    for the area; the drift of the REML intercepts on the FOV index
+    (signal_drift); the Pearson correlation across FOVs of those intercepts
+    with library_intercepts, the REML intercepts of the raw-count layer.
+    Per-FOV signals (cell density, log n; assignment fraction, logit):
+    fit_fov_level_signal. The drift and the cross-signal p values are
+    adjusted with Benjamini-Hochberg across the signals of the run.
+
+    Writes {dataset}_fov_signals.csv, {dataset}_signal_drift_summary.csv and
+    {dataset}_signal_intercepts.csv to output_dir and returns the summary.
+    """
+    print(f"\n{'='*60}")
+    print("Per-FOV quality-control signals")
+    print(f"{'='*60}")
+    if code_version is None:
+        code_version = _code_version()
+    if library_intercepts is None:
+        _signal_warning("no random intercepts of the raw-count layer: the "
+                        "cross-signal correlation is not computed")
+    signals = resolve_signal_columns(
+        obs.columns, negative_column=negative_column, system_column=system_column,
+        area_column=area_column, intensity_columns=intensity_columns)
+    assigned, assigned_source = assignment_fraction_per_fov(
+        obs, fov_column=fov_column, transcript_file=transcript_file,
+        transcript_fov_column=transcript_fov_column,
+        transcript_cell_column=transcript_cell_column,
+        unassigned_fraction_column=unassigned_fraction_column)
+
+    table = compute_fov_signal_table(obs, signals, tissue_column=tissue_column,
+                                     fov_column=fov_column, fov_order=fov_order,
+                                     assigned=assigned)
+    table_path = os.path.join(output_dir, f"{dataset_name}_fov_signals.csv")
+    table.to_csv(table_path, index=False)
+    print(f"Saved per-FOV signal table: {table_path} ({len(table)} FOVs)")
+
+    rows, series = [], []
+
+    def add(signal, kind, column, transform, row, values):
+        row = dict(row, dataset=dataset_name, technology=technology, signal=signal,
+                   signal_kind=kind, column=column, response_transform=transform,
+                   drift_axis='rank', code_version=code_version)
+        if values is not None:
+            if kind == 'per_cell':
+                row.update(signal_drift(values, fov_order))
+                row.update(_cross_signal(values, library_intercepts))
+            values = values.sort_index()
+            series.append(pd.DataFrame({
+                'fov': values.index.to_numpy(),
+                'fov_rank': fov_index_of(values.index, fov_order).reindex(
+                    values.index).to_numpy(),
+                'signal': signal, 'value': values.to_numpy(),
+                'value_kind': ('reml_random_intercept' if kind == 'per_cell'
+                               else 'residual_given_composition'),
+                'dataset': dataset_name}))
+        rows.append(row)
+        print(f"  {signal}: {row.get('status')}, drift r = "
+              f"{row.get('drift_pearson_r', np.nan):.4f}, cross-signal r = "
+              f"{row.get('cross_signal_r', np.nan):.4f}")
+
+    nested = bool(vc_column and vc_column in obs.columns)
+    for entry in signals:
+        raw = pd.to_numeric(obs[entry['column']], errors='coerce').to_numpy(dtype=float)
+        frame = obs[[tissue_column, fov_column] + ([vc_column] if nested else [])].copy()
+        frame['y'] = _transform_signal(raw, entry['transform'])
+        if np.nansum(np.abs(raw)) == 0:
+            frame['y'] = np.nan
+        try:
+            row, intercepts = fit_signal_melm(
+                frame, tissue_column=tissue_column, fov_column=fov_column,
+                vc_column=vc_column if nested else None)
+        except Exception as exc:
+            print(f"  FAILED fitting the {entry['signal']} signal: "
+                  f"{type(exc).__name__}: {exc}")
+            row, intercepts = {'status': f'failed: {type(exc).__name__}: {exc}'}, None
+        add(entry['signal'], 'per_cell', entry['column'], entry['transform'],
+            row, intercepts)
+
+    per_fov = table.copy()
+    with np.errstate(divide='ignore', invalid='ignore'):
+        per_fov['z_density'] = np.log(per_fov['n_cells'].to_numpy(dtype=float))
+        fov_level = [('density', 'z_density', fov_column, 'log')]
+        if assigned is not None:
+            e = per_fov['assigned_fraction'].to_numpy(dtype=float)
+            per_fov['z_assignment'] = np.log(e / (1 - e))
+            fov_level.append(('assignment', 'z_assignment', assigned_source, 'logit'))
+    for signal, z_column, column, transform in fov_level:
+        try:
+            row, residuals = fit_fov_level_signal(per_fov, z_column,
+                                                  library_intercepts, fov_order)
+        except Exception as exc:
+            print(f"  FAILED fitting the {signal} signal: {type(exc).__name__}: {exc}")
+            row, residuals = {'status': f'failed: {type(exc).__name__}: {exc}'}, None
+        if row.get('status') == SIGNAL_STATUS_NOT_ESTIMABLE:
+            _signal_warning(f"the {signal} signal is not estimable ({row.get('note')})")
+        add(signal, 'per_fov', column, transform, row, residuals)
+
+    summary = pd.DataFrame(rows).reindex(columns=SIGNAL_SUMMARY_COLUMNS)
+    summary['drift_p_adjusted'] = bh_adjust(summary['drift_pearson_p'])
+    summary['cross_signal_p_adjusted'] = bh_adjust(summary['cross_signal_p'])
+    summary_path = os.path.join(output_dir, f"{dataset_name}_signal_drift_summary.csv")
+    summary.to_csv(summary_path, index=False)
+    print(f"Saved signal drift summary: {summary_path} ({len(summary)} signals)")
+    if series:
+        intercepts_path = os.path.join(output_dir, f"{dataset_name}_signal_intercepts.csv")
+        pd.concat(series, ignore_index=True).to_csv(intercepts_path, index=False)
+        print(f"Saved signal intercepts: {intercepts_path}")
+    return summary
+
+
+# ============================================================================
 # Pipeline: run batch effect evaluation across all normalization layers
 # Source: 01_run_norm_analyzer.py main loop (lines 267-339)
 # ============================================================================
@@ -1208,6 +1813,7 @@ def run_batch_effect_pipeline(
     he_alignment_path=None, pixel_size=0.2125, n_boot_ci=200,
     vc_column=None, checkpoint_dir=None, fixed_effect_column=None,
     diagnostic_fov_ols=False, save_models='light', fov_order_path=None,
+    fov_signals=None,
 ):
     """
     Run the full batch effect evaluation across all normalization layers.
@@ -1270,6 +1876,13 @@ def run_batch_effect_pipeline(
         regression and of the tables is then the rank of the FOV in this
         order instead of the rank of its identifier; every FOV of the run
         must be listed.
+    fov_signals : dict, optional
+        Configuration of the per-FOV quality-control signal diagnostic: the
+        keyword arguments of evaluate_fov_signals that name the columns
+        (negative_column, system_column, area_column, intensity_columns,
+        transcript_file, transcript_fov_column, transcript_cell_column,
+        unassigned_fraction_column). None: the diagnostic does not run and
+        writes nothing.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -1572,7 +2185,24 @@ def run_batch_effect_pipeline(
         pickle.dump(all_results, f, protocol=pickle.HIGHEST_PROTOCOL)
     print(f"Saved models ({save_models}): {models_path}")
 
-    # 4. End-of-run table: every layer with its class and status
+    # 4. Per-FOV quality-control signals, when configured: fitted after the
+    #    layers, against the random intercepts of the raw-count layer.
+    if fov_signals is not None:
+        library_intercepts = None
+        for table in all_random_intercepts:
+            raw = table[table['layer'] == 'none']
+            raw = raw[np.isfinite(raw['random_intercept'].to_numpy(dtype=float))]
+            if len(raw):
+                library_intercepts = pd.Series(
+                    raw['random_intercept'].to_numpy(dtype=float),
+                    index=raw['fov'].astype(int).to_numpy())
+        evaluate_fov_signals(
+            sd_obj.tables['filtered'].obs, dataset_name, technology, output_dir,
+            library_intercepts=library_intercepts, tissue_column=tissue_column,
+            vc_column=vc_column, fov_order=fov_order,
+            code_version=code_version, **fov_signals)
+
+    # 5. End-of-run table: every layer with its class and status
     print(f"\n{'='*60}")
     print("Layers, response class and fit status")
     print(f"{'='*60}")
@@ -1660,6 +2290,35 @@ def build_parser():
                    help="CSV with the columns fov and order: the FOV index is "
                         "the rank of the FOV in this order instead of the rank "
                         "of its identifier. Every FOV of the run must be listed.")
+    p.add_argument("--fov_signals", action="store_true", default=False,
+                   help="Also run the per-FOV quality-control signal "
+                        "diagnostic: each configured signal is tested for a "
+                        "FOV effect, a drift on the FOV index and a FOV "
+                        "effect shared with library size")
+    p.add_argument("--negative_column", default="total_counts_Negative",
+                   help="obs column of the negative-probe count per cell "
+                        "(--fov_signals); empty: the signal is skipped")
+    p.add_argument("--system_column", default="total_counts_System",
+                   help="obs column of the system-probe count per cell "
+                        "(--fov_signals); empty: the signal is skipped")
+    p.add_argument("--area_column", default="area_um2",
+                   help="obs column of the cell area (--fov_signals); empty: "
+                        "the signal is skipped")
+    p.add_argument("--intensity_columns", default="",
+                   help="Comma-separated obs columns of per-cell intensities "
+                        "(--fov_signals); no default")
+    p.add_argument("--transcript_file", default="",
+                   help="Transcript table (CSV or Parquet, one row per "
+                        "transcript) for the assignment fraction "
+                        "(--fov_signals); no default")
+    p.add_argument("--transcript_fov_column", default="",
+                   help="FOV column of the transcript table")
+    p.add_argument("--transcript_cell_column", default="",
+                   help="Cell column of the transcript table; an empty value, "
+                        "0, -1 or UNASSIGNED marks an unassigned transcript")
+    p.add_argument("--unassigned_fraction_column", default="",
+                   help="obs column with the unassigned-transcript fraction "
+                        "of the FOV, used when no transcript table is given")
     p.add_argument("--checkpoint_dir", default=None,
                    help="Directory for per-layer checkpoints, persistent "
                         "across job restarts. Layers with a complete "
@@ -1671,6 +2330,19 @@ def build_parser():
 def main():
     """CLI entry point."""
     args = build_parser().parse_args()
+    fov_signals = None
+    if args.fov_signals:
+        fov_signals = {
+            'negative_column': args.negative_column,
+            'system_column': args.system_column,
+            'area_column': args.area_column,
+            'intensity_columns': [c.strip() for c in args.intensity_columns.split(',')
+                                  if c.strip()],
+            'transcript_file': args.transcript_file,
+            'transcript_fov_column': args.transcript_fov_column,
+            'transcript_cell_column': args.transcript_cell_column,
+            'unassigned_fraction_column': args.unassigned_fraction_column,
+        }
     run_batch_effect_pipeline(
         zarr_path=args.zarr,
         nextflow_output=args.nextflow_output,
@@ -1691,6 +2363,7 @@ def main():
         diagnostic_fov_ols=args.diagnostic_fov_ols,
         save_models=args.save_models,
         fov_order_path=args.fov_order,
+        fov_signals=fov_signals,
     )
 
 
