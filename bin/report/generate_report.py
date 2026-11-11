@@ -615,6 +615,19 @@ def plot_delta_bic(summary_df):
     return fig
 
 
+def _by_fov_index(df):
+    """
+    The rows of an intercepts table sorted along the FOV index, and that index:
+    the column fov_index where the table carries it, else the rank of the FOV
+    identifier.
+    """
+    if 'fov_index' in df.columns and df['fov_index'].notna().all():
+        df = df.sort_values('fov_index')
+        return df, df['fov_index'].to_numpy(dtype=float)
+    df = df.sort_values('fov')
+    return df, np.arange(len(df), dtype=float)
+
+
 def plot_drift_and_sd(intercepts_df):
     """
     Side-by-side: (left) the FOV random intercepts u_j of the raw-counts layer
@@ -634,8 +647,7 @@ def plot_drift_and_sd(intercepts_df):
                                     gridspec_kw={'width_ratios': [2.5, 1]})
 
     # ---- Left: drift scatter for the target layer ----
-    df_target = intercepts_df[intercepts_df['layer'] == target].sort_values('fov')
-    fov_idx = np.arange(len(df_target), dtype=float)
+    df_target, fov_idx = _by_fov_index(intercepts_df[intercepts_df['layer'] == target])
     u = df_target['random_intercept'].to_numpy(dtype=float)
     ok = np.isfinite(u)
 
@@ -766,8 +778,7 @@ def _draw_raster_schematic(ax, fov_centers, scan_direction, title):
 
 def _draw_drift_scatter(ax, intercepts_df, drift_r, drift_p, drift_slope, title):
     """Draw a drift scatter plot on the given axes."""
-    df = intercepts_df.sort_values('fov')
-    fov_idx = np.arange(len(df))
+    df, fov_idx = _by_fov_index(intercepts_df)
     bias = df['relative_bias'].values
 
     ax.scatter(fov_idx, bias, s=15, alpha=0.7, edgecolors='black', linewidth=0.3)

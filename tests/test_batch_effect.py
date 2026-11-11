@@ -573,7 +573,7 @@ def test_bootstrap_worker_matches_a_direct_refit():
         parts.append(part)
     boot = pd.concat(parts, ignore_index=True)
     fit = smf.mixedlm('y ~ C(tissue)', groups=boot['_boot_group'], data=boot,
-                      re_formula='~1').fit(method=['powell'], reml=True, maxiter=200)
+                      re_formula='~1').fit(reml=True, **helpers.MELM_FIT_KWARGS)
     assert tau2 == pytest.approx(float(fit.cov_re.iloc[0, 0]), rel=1e-10)
     assert sigma2 == pytest.approx(float(fit.scale), rel=1e-10)
     assert np.isnan(group_var)
@@ -826,3 +826,151 @@ def test_report_classes_of_a_summary_without_the_gate_columns():
     assert not cls.loc['cp10k', 'fitted']
     assert cls.loc['scTransform', 'response_class'] == 'pearson_residual'
     assert cls.loc['scTransform', 'fitted']
+
+
+# ============================================================================
+# FOV order
+# ============================================================================
+
+def _order_file(folder, obs, drop=None, repeat=False):
+    """A FOV order file whose order differs from the order of the identifiers."""
+    fovs = np.sort(obs['fov'].unique())
+    rng = np.random.default_rng(SEED + 7)
+    order = rng.permutation(len(fovs)) * 10 + 3
+    table = pd.DataFrame({'fov': fovs, 'order': order})
+    if drop is not None:
+        table = table[table['fov'] != drop]
+    if repeat:
+        table.loc[table.index[1], 'order'] = table['order'].iloc[0]
+    path = folder / 'fov_order.csv'
+    table.to_csv(path, index=False)
+    return str(path), pd.Series(order, index=fovs)
+
+
+def test_drift_is_computed_along_the_fov_order(slide, results, tmp_path):
+    import batch_effect as be
+    from data_loader import load_layer_into_spatialdata
+    from scipy.stats import linregress
+    obs, counts, layers, norm_map = slide
+    path, order = _order_file(tmp_path, obs)
+    sd = _fake_sdata(obs, counts)
+    load_layer_into_spatialdata(sd, 'none', norm_map)
+    r = be.evaluate_batch_effect_single_layer(
+        sd, 'none', 'synthetic', 'CosMx', n_boot_ci=0, code_version='test',
+        fov_order=be.read_fov_order(path))
+    re_df = r['random_effects_mixedlm_model_random_intercept'].set_index('fov')
+    base = results['none']
+    base_re = base['random_effects_mixedlm_model_random_intercept'].set_index('fov')
+
+    # the index is the rank of the FOV in the order, 0 to J - 1
+    rank = (order.rank() - 1).astype(int)
+    assert list(re_df.columns[:1]) == ['fov_index']
+    assert (re_df['fov_index'] == rank.reindex(re_df.index)).all()
+    assert sorted(re_df['fov_index']) == list(range(len(order)))
+    assert not (re_df['fov_index'].to_numpy() == np.argsort(np.argsort(re_df.index))).all()
+
+    # the drift is the regression of u_j on that index
+    fit = linregress(re_df['fov_index'].to_numpy(dtype=float),
+                     re_df['random_intercept'].to_numpy(dtype=float))
+    assert r['drift_slope'] == pytest.approx(fit.slope, rel=1e-12)
+    assert r['drift_pearson_r'] == pytest.approx(fit.rvalue, rel=1e-12)
+    assert r['drift_pearson_p'] == pytest.approx(fit.pvalue, rel=1e-12)
+    assert r['bias_shift_pct'] == pytest.approx(
+        100.0 * (math.exp((len(order) - 1) * abs(fit.slope)) - 1.0), rel=1e-12)
+    assert r['drift_axis'] == 'rank'
+    assert r['drift_slope'] != pytest.approx(base['drift_slope'], rel=1e-3)
+
+    # the fits, the intercepts and the regression on the identifier are the same
+    for key in ('var_random_intercept_reml', 'sigma2_reml', 'icc_reml',
+                'lrt_statistic', 'delta_bic'):
+        assert r[key] == base[key]
+    for key in ('drift_slope_fovid', 'drift_pearson_r_fovid', 'drift_pearson_p_fovid'):
+        assert r[key] == pytest.approx(base[key], rel=1e-12)
+    assert 'fov_index' not in base_re.columns
+    pd.testing.assert_frame_equal(re_df.drop(columns='fov_index'), base_re)
+
+
+def test_fov_index_without_an_order_is_the_rank_of_the_identifier(results):
+    import batch_effect as be
+    from scipy.stats import linregress
+    r = results['none']
+    re_df = r['random_effects_mixedlm_model_random_intercept'].sort_values('fov')
+    fit = linregress(np.arange(len(re_df), dtype=float),
+                     re_df['random_intercept'].to_numpy(dtype=float))
+    assert r['drift_slope'] == fit.slope and r['drift_pearson_p'] == fit.pvalue
+    index = be.fov_index_of([14, 5, 8, 5])
+    assert list(index.index) == [5, 8, 14] and list(index) == [0, 1, 2]
+
+
+def test_pipeline_tables_carry_the_index_only_with_an_order(
+        monkeypatch, slide, tmp_path, capsys):
+    obs, counts, layers, norm_map = slide
+    nm = {'none': norm_map['none'], 'cp10k': norm_map['cp10k']}
+    plain_dir, order_dir = tmp_path / 'plain', tmp_path / 'ordered'
+    plain = _run_pipeline(monkeypatch, slide, plain_dir, nm)
+    path, order = _order_file(tmp_path, obs)
+    ordered = _run_pipeline(monkeypatch, slide, order_dir, nm, fov_order_path=path)
+    rank = (order.rank() - 1).astype(int)
+
+    for name in ('synthetic_random_intercepts.csv', 'synthetic_fov_summary.csv'):
+        without = pd.read_csv(plain_dir / name)
+        with_order = pd.read_csv(order_dir / name)
+        assert 'fov_index' not in without.columns
+        assert list(with_order.columns[:2]) == ['fov', 'fov_index']
+        assert (with_order['fov_index'] == with_order['fov'].map(rank)).all()
+        pd.testing.assert_frame_equal(with_order.drop(columns='fov_index'), without)
+
+    # the summary differs in the drift along the index and in nothing else
+    along_index = ['drift_pearson_r', 'drift_pearson_p', 'drift_slope',
+                   'drift_slope_se', 'bias_shift_pct']
+    pd.testing.assert_frame_equal(ordered.drop(columns=along_index),
+                                  plain.drop(columns=along_index))
+    by_p, by_o = plain.set_index('layer'), ordered.set_index('layer')
+    assert by_o.loc['none', 'drift_slope'] != pytest.approx(
+        by_p.loc['none', 'drift_slope'], rel=1e-3)
+    assert list(plain.columns) == list(ordered.columns)
+
+    # a checkpoint written with another FOV index is not reused
+    capsys.readouterr()
+    _run_pipeline(monkeypatch, slide, plain_dir, nm, fov_order_path=path)
+    printed = capsys.readouterr().out
+    assert printed.count('another FOV index') == 2
+    _run_pipeline(monkeypatch, slide, plain_dir, nm, fov_order_path=path)
+    printed = capsys.readouterr().out
+    assert printed.count('loading and skipping recomputation') == 2
+
+
+def test_a_fov_without_an_order_stops_the_stage(monkeypatch, slide, tmp_path):
+    obs, counts, layers, norm_map = slide
+    nm = {'none': norm_map['none']}
+    path, _ = _order_file(tmp_path, obs, drop=int(obs['fov'].iloc[0]))
+    with pytest.raises(ValueError, match='1 of 12 FOVs have no order'):
+        _run_pipeline(monkeypatch, slide, tmp_path / 'out', nm, fov_order_path=path)
+    assert not (tmp_path / 'out' / 'synthetic_batch_effect_summary.csv').exists()
+    assert not (tmp_path / 'out' / 'synthetic_fov_summary.csv').exists()
+
+    path, _ = _order_file(tmp_path, obs, repeat=True)
+    with pytest.raises(ValueError, match='share their order'):
+        _run_pipeline(monkeypatch, slide, tmp_path / 'out', nm, fov_order_path=path)
+
+    (tmp_path / 'no_columns.csv').write_text('FOV,Order\n5,1\n')
+    import batch_effect as be
+    with pytest.raises(ValueError, match='columns fov and order'):
+        be.read_fov_order(str(tmp_path / 'no_columns.csv'))
+
+
+def test_report_plots_follow_the_index_of_the_table():
+    import generate_report as gr
+    table = pd.DataFrame({'fov': [11, 5, 8], 'random_intercept': [0.2, 0.0, -0.1]})
+    rows, index = gr._by_fov_index(table)
+    assert list(rows['fov']) == [5, 8, 11] and list(index) == [0.0, 1.0, 2.0]
+    table['fov_index'] = [0, 2, 1]
+    rows, index = gr._by_fov_index(table)
+    assert list(rows['fov']) == [11, 8, 5] and list(index) == [0.0, 1.0, 2.0]
+
+
+def test_one_optimizer_setting_for_every_fit_of_the_stage():
+    import batch_effect as be
+    assert be.MELM_FIT_KWARGS is helpers.MELM_FIT_KWARGS
+    assert helpers.MELM_FIT_KWARGS == dict(method=['powell'], maxiter=200,
+                                           xtol=1e-10, ftol=1e-14)

@@ -74,7 +74,7 @@ from scipy.stats import pearsonr
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'utils'))
 from helpers import (
     calculate_library_size, var_ci_chisq, lrt_pvalue, bootstrap_var_ci,
-    classify_layer_response, LRT_ZERO_TOL,
+    classify_layer_response, LRT_ZERO_TOL, MELM_FIT_KWARGS,
 )
 from data_loader import (
     load_spatialdata, discover_norm_layers, load_layer_into_spatialdata,
@@ -89,7 +89,7 @@ from data_loader import (
 # Date-stamped version of the stage, bumped on every change of this file or of
 # the helpers it calls. It stamps the rows and the checkpoints when the code
 # does not run from a git checkout (see _code_version).
-BATCH_EFFECT_VERSION = '2026-11-10'
+BATCH_EFFECT_VERSION = '2026-11-11'
 
 # Pearson-residual layers: every residual is bounded at +/- sqrt(N / 30) before
 # the per-cell mean is taken, N the cells modelled. This is the bound
@@ -135,6 +135,52 @@ def _code_version():
     except Exception:
         pass
     return BATCH_EFFECT_VERSION
+
+
+# ============================================================================
+# FOV index
+# ============================================================================
+
+def read_fov_order(path):
+    """
+    Read a FOV order file: a CSV with the columns fov and order, one row per
+    FOV. Returns the order as a Series indexed by the integer FOV identifier.
+    """
+    table = pd.read_csv(path)
+    missing = [c for c in ('fov', 'order') if c not in table.columns]
+    if missing:
+        raise ValueError(f"{path}: column(s) {', '.join(missing)} missing; "
+                         f"the file needs the columns fov and order")
+    table = table.dropna(subset=['fov'])
+    fov = table['fov'].astype(int)
+    if fov.duplicated().any():
+        raise ValueError(f"{path}: {int(fov.duplicated().sum())} FOVs are "
+                         f"listed more than once")
+    order = pd.to_numeric(table['order'], errors='coerce')
+    return pd.Series(order.to_numpy(dtype=float), index=fov.to_numpy())
+
+
+def fov_index_of(fovs, fov_order=None):
+    """
+    FOV index of each FOV in fovs: its rank (0 to J - 1) among them, sorted by
+    identifier or, when fov_order is given, by that order. Returns a Series
+    indexed by the integer FOV identifier, sorted by it.
+
+    With fov_order every FOV must have an order and no two FOVs the same one.
+    """
+    ids = np.sort(pd.unique(pd.Series(list(fovs)).astype(int)))
+    if fov_order is None:
+        return pd.Series(np.arange(len(ids)), index=ids)
+    order = fov_order.reindex(ids)
+    if order.isna().any():
+        without = order.index[order.isna()].tolist()
+        raise ValueError(f"{len(without)} of {len(ids)} FOVs have no order in "
+                         f"the FOV order file: {without[:10]}")
+    if order.duplicated().any():
+        raise ValueError(f"{int(order.duplicated().sum())} FOVs share their "
+                         f"order with another FOV in the FOV order file")
+    return pd.Series(np.argsort(np.argsort(order.to_numpy(), kind='stable'),
+                                kind='stable'), index=ids)
 
 
 # ============================================================================
@@ -241,6 +287,7 @@ def evaluate_batch_effect_single_layer(
     save_models='light',
     gate=None,
     code_version=None,
+    fov_order=None,
 ):
     """
     Evaluate the FOV-based batch effect of one normalization layer.
@@ -305,7 +352,8 @@ def evaluate_batch_effect_single_layer(
         percentile interval is taken over the refits.
 
       - Drift: ordinary least-squares regression of u_j on the FOV index, the
-        rank of FOV j among the FOVs sorted by identifier (0 to J - 1). The
+        rank of FOV j among the FOVs sorted by identifier (0 to J - 1) or,
+        with fov_order, sorted by that order. The
         end-to-end bias shift, 100 (exp((J - 1) |slope|) - 1) percent, is the
         fitted difference between the last and the first FOV (library-size
         class only). The regression on the identifier itself is kept as a
@@ -347,6 +395,10 @@ def evaluate_batch_effect_single_layer(
         Result of classify_layer_response when the caller already ran it.
     code_version : str, optional
         Version stamp written to the row (default _code_version()).
+    fov_order : pd.Series, optional
+        Order of each FOV, indexed by FOV identifier (read_fov_order). The FOV
+        index is then the rank of the FOV in this order and the intercepts
+        table carries it in the column fov_index.
 
     Returns
     -------
@@ -554,6 +606,9 @@ def evaluate_batch_effect_single_layer(
         re_df['response_class'] = response_class
         re_df['fit_status'] = result['fit_status']
         re_df['n_cells'] = re_df['fov'].map(cells_per_fov).astype('Int64')
+        if fov_order is not None:
+            re_df.insert(1, 'fov_index', re_df['fov'].map(
+                fov_index_of(re_df['fov'], fov_order)).astype(int))
         return re_df
 
     # ---- Constant-sum layer: no response, no fit ----
@@ -596,7 +651,7 @@ def evaluate_batch_effect_single_layer(
         return smf.mixedlm(
             formula=formula, groups=df[group_col], data=df, re_formula='~1',
             vc_formula=vc,
-        ).fit(method=["powell"], reml=reml, maxiter=200)
+        ).fit(reml=reml, **MELM_FIT_KWARGS)
 
     model_desc = (f"(1|{vc_column}) + (1|{vc_column}:{fov_col})" if nested
                   else f"(1|{fov_col})")
@@ -747,12 +802,16 @@ def evaluate_batch_effect_single_layer(
               f"({result['n_boot_ok']} draws, {result['n_boot_failed']} failed)")
 
     # ---- Drift regression: REML intercepts u_j against the FOV index ----
-    # The FOV index (rank of the FOV among the FOVs sorted by identifier) is
-    # the primary axis; the identifier itself is reported as a second set of
-    # columns.
-    re_sorted = re_df.sort_values('fov')
+    # The FOV index (rank of the FOV among the FOVs sorted by identifier, or
+    # by the order given) is the primary axis; the identifier itself is
+    # reported as a second set of columns.
+    if fov_order is None:
+        re_sorted = re_df.sort_values('fov')
+        axis_rank = np.arange(len(re_sorted), dtype=float)
+    else:
+        re_sorted = re_df.sort_values('fov_index')
+        axis_rank = re_sorted['fov_index'].to_numpy(dtype=float)
     intercepts = re_sorted['random_intercept'].to_numpy(dtype=float)
-    axis_rank = np.arange(len(re_sorted), dtype=float)
     axis_id = re_sorted['fov'].to_numpy(dtype=float)
 
     finite = np.isfinite(intercepts)
@@ -839,6 +898,23 @@ def _checkpoint_reusable(row, code_version, n_boot_ci, ci_scheme, vc_column,
     return True, ''
 
 
+def _same_fov_index(intercepts, fov_order):
+    """
+    Whether an intercepts table was written with the FOV index in use: no
+    fov_index column without a FOV order, and with one the rank of its FOVs in
+    that order.
+    """
+    if fov_order is None:
+        return 'fov_index' not in intercepts.columns
+    if 'fov_index' not in intercepts.columns:
+        return False
+    try:
+        expected = intercepts['fov'].map(fov_index_of(intercepts['fov'], fov_order))
+    except ValueError:
+        return False
+    return bool((expected.to_numpy() == intercepts['fov_index'].to_numpy()).all())
+
+
 # Entries of the result dictionary that are objects, not columns of the row.
 NON_SCALAR_KEYS = (
     'model_no_fov', 'model_with_fov', 'mixedlm_model_ml', 'mixedlm_model_reml',
@@ -886,7 +962,7 @@ def _fov_random_effects(model, vc_column=None):
 
 def compute_fov_and_tissue_summaries(sd_obj, dataset_name,
                                      tissue_column='tissue_annotations',
-                                     fov_column='fov'):
+                                     fov_column='fov', fov_order=None):
     """
     Compute per-FOV mean library size (with spatial coordinates) and
     per-tissue-region mean library size from the raw count matrix.
@@ -905,6 +981,8 @@ def compute_fov_and_tissue_summaries(sd_obj, dataset_name,
         Column name for tissue region annotations (default 'tissue_annotations').
     fov_column : str, optional
         Column name for FOV identifier (default 'fov').
+    fov_order : pd.Series, optional
+        Order of each FOV (read_fov_order); adds the column fov_index.
 
     Returns
     -------
@@ -943,6 +1021,9 @@ def compute_fov_and_tissue_summaries(sd_obj, dataset_name,
             fov_stats = fov_stats.merge(fov_coords, on=fov_column, how='left')
 
     fov_stats['dataset'] = dataset_name
+    if fov_order is not None:
+        fov_stats.insert(1, 'fov_index', fov_stats[fov_column].astype(int).map(
+            fov_index_of(fov_stats[fov_column], fov_order)).astype(int))
 
     print(f"  FOV summary: {len(fov_stats)} FOVs, "
           f"mean LS range = [{fov_stats['mean_ls'].min():.1f}, {fov_stats['mean_ls'].max():.1f}]")
@@ -981,7 +1062,7 @@ def compute_fov_and_tissue_summaries(sd_obj, dataset_name,
 
 def compute_drift_comparison(sd_obj, dataset_name, technology,
                              tissue_column='tissue_annotations',
-                             use_log=True):
+                             use_log=True, fov_order=None):
     """
     Compute the FOV signal drift for both the default (row-primary) and
     perpendicular (col-primary) FOV orderings on the raw count data.
@@ -1006,6 +1087,10 @@ def compute_drift_comparison(sd_obj, dataset_name, technology,
         Column name for tissue region annotations.
     use_log : bool, optional
         Whether to log-transform library sizes.
+    fov_order : pd.Series, optional
+        Order of each FOV of the default ordering (read_fov_order). Its rank
+        is then the FOV index of that ordering and both intercepts tables
+        carry the column fov_index.
 
     Returns
     -------
@@ -1046,12 +1131,12 @@ def compute_drift_comparison(sd_obj, dataset_name, technology,
         # Fit ML for BIC comparison
         model_ml = smf.mixedlm(
             formula=formula, groups=df['fov_str'], data=df, re_formula='~1'
-        ).fit(method=["powell"], reml=False)
+        ).fit(reml=False, **MELM_FIT_KWARGS)
 
         # Fit REML for unbiased intercept extraction
         model_reml = smf.mixedlm(
             formula=formula, groups=df['fov_str'], data=df, re_formula='~1'
-        ).fit(method=["powell"], reml=True)
+        ).fit(reml=True, **MELM_FIT_KWARGS)
 
         # Extract random intercepts from REML fit
         re_df = pd.DataFrame(model_reml.random_effects).T.reset_index()
@@ -1062,8 +1147,14 @@ def compute_drift_comparison(sd_obj, dataset_name, technology,
         re_df['dataset'] = dataset_name
 
         # Drift regression on REML intercepts
-        re_sorted = re_df.sort_values('fov')
-        fov_idx = np.arange(len(re_sorted))
+        if fov_order is None:
+            re_sorted = re_df.sort_values('fov')
+            fov_idx = np.arange(len(re_sorted))
+        else:
+            re_df.insert(1, 'fov_index', re_df['fov'].map(fov_index_of(
+                re_df['fov'], fov_order if fov_col == 'fov' else None)).astype(int))
+            re_sorted = re_df.sort_values('fov_index')
+            fov_idx = re_sorted['fov_index'].to_numpy()
         bias = re_sorted['relative_bias'].values
 
         if len(fov_idx) > 2 and np.std(bias) > 0:
@@ -1116,7 +1207,7 @@ def run_batch_effect_pipeline(
     n_jobs=None, ci_scheme="cluster",
     he_alignment_path=None, pixel_size=0.2125, n_boot_ci=200,
     vc_column=None, checkpoint_dir=None, fixed_effect_column=None,
-    diagnostic_fov_ols=False, save_models='light',
+    diagnostic_fov_ols=False, save_models='light', fov_order_path=None,
 ):
     """
     Run the full batch effect evaluation across all normalization layers.
@@ -1174,6 +1265,11 @@ def run_batch_effect_pipeline(
         Also fit the OLS with tissue plus FOV dummies (default False).
     save_models : {'light', 'full'}
         Content of the per-layer checkpoint pickle and of the models file.
+    fov_order_path : str, optional
+        CSV with the columns fov and order. The FOV index of the drift
+        regression and of the tables is then the rank of the FOV in this
+        order instead of the rank of its identifier; every FOV of the run
+        must be listed.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -1206,6 +1302,15 @@ def run_batch_effect_pipeline(
     else:
         load_fov_from_metadata(sd_obj, nextflow_output)
 
+    # ---- FOV order, when given: every FOV of the run must be listed ----
+    fov_order = None
+    if fov_order_path:
+        fov_order = read_fov_order(fov_order_path)
+        run_fovs = sd_obj.tables['filtered'].obs['fov'].dropna()
+        fov_index_of(run_fovs, fov_order)
+        print(f"FOV order: {fov_order_path} ({run_fovs.nunique()} FOVs of the "
+              f"run, {len(fov_order)} listed)")
+
     os.makedirs(output_dir, exist_ok=True)
     load_tissue_annotations(sd_obj, tissue_annotation_path,
                             he_alignment_path=he_alignment_path,
@@ -1231,7 +1336,7 @@ def run_batch_effect_pipeline(
     print(f"{'='*60}")
 
     fov_summary, tissue_ls = compute_fov_and_tissue_summaries(
-        sd_obj, dataset_name
+        sd_obj, dataset_name, fov_order=fov_order
     )
 
     fov_path = os.path.join(output_dir, f"{dataset_name}_fov_summary.csv")
@@ -1280,7 +1385,7 @@ def run_batch_effect_pipeline(
 
     # ---- Compute drift comparison (row vs perpendicular) on raw data ----
     drift_comparison = compute_drift_comparison(
-        sd_obj, dataset_name, technology, use_log=use_log
+        sd_obj, dataset_name, technology, use_log=use_log, fov_order=fov_order
     )
 
     if drift_comparison is not None:
@@ -1342,7 +1447,7 @@ def run_batch_effect_pipeline(
 
         # Resume: reuse a complete checkpoint only when it was written by the
         # running code version with the same settings (bootstrap draws,
-        # scheme, nesting column, fixed effect); otherwise the layer is
+        # scheme, nesting column, fixed effect, FOV index); otherwise the layer is
         # recomputed and its three checkpoint files are overwritten.
         if (os.path.exists(ckpt_summary)
                 and os.path.exists(ckpt_re)
@@ -1353,8 +1458,10 @@ def run_batch_effect_pipeline(
                 reusable, why = _checkpoint_reusable(
                     ckpt_row, code_version, n_boot_ci, ci_scheme, vc_column,
                     tissue_column)
+                ckpt_ints = pd.read_csv(ckpt_re) if reusable else None
+                if reusable and not _same_fov_index(ckpt_ints, fov_order):
+                    reusable, why = False, "another FOV index"
                 if reusable:
-                    ckpt_ints = pd.read_csv(ckpt_re)
                     with open(ckpt_model, 'rb') as f:
                         ckpt_result = pickle.load(f)
                     print(f"  Checkpoint of code version {code_version} found "
@@ -1388,7 +1495,7 @@ def run_batch_effect_pipeline(
                 tissue_column=tissue_column,
                 diagnostic_fov_ols=diagnostic_fov_ols,
                 save_models=save_models, gate=gate,
-                code_version=code_version,
+                code_version=code_version, fov_order=fov_order,
             )
 
             re_layer = result['random_effects_mixedlm_model_random_intercept']
@@ -1549,6 +1656,10 @@ def build_parser():
     p.add_argument("--fixed_effect_column", default=None,
                    help="obs column to use as the fixed effect instead of the "
                         "tissue annotation (e.g. 'location' for a TMA).")
+    p.add_argument("--fov_order", default=None,
+                   help="CSV with the columns fov and order: the FOV index is "
+                        "the rank of the FOV in this order instead of the rank "
+                        "of its identifier. Every FOV of the run must be listed.")
     p.add_argument("--checkpoint_dir", default=None,
                    help="Directory for per-layer checkpoints, persistent "
                         "across job restarts. Layers with a complete "
@@ -1579,6 +1690,7 @@ def main():
         ci_scheme=args.ci_scheme,
         diagnostic_fov_ols=args.diagnostic_fov_ols,
         save_models=args.save_models,
+        fov_order_path=args.fov_order,
     )
 
 

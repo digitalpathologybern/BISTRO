@@ -13,6 +13,8 @@ All spatial coordinates are in **micrometers (um)**. Column names:
   - area_um2                  : cell area in square micrometers
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy.stats import chi2
@@ -223,6 +225,16 @@ def var_ci_chisq(var_hat, n_groups, alpha=0.05):
     return np.array([lower, upper])
 
 
+# Optimizer of every mixed-model fit of the batch-effect stage (the ML and the
+# REML fit of a layer, the bootstrap refits and the fits of the drift
+# comparison): Powell, at most 200 iterations, stopped at a relative tolerance
+# of 1e-10 on the parameters (xtol) and of 1e-14 on the log-likelihood (ftol).
+MELM_FIT_KWARGS = dict(method=["powell"], maxiter=200, xtol=1e-10, ftol=1e-14)
+# MixedLM.fit hands xtol to the Powell optimizer and warns that it does not
+# read the argument itself.
+warnings.filterwarnings("ignore", message="Argument xtol not used by MixedLM.fit")
+
+
 def _pin_blas_threads():
     """
     Pool initializer: one BLAS/OpenMP thread per bootstrap worker.
@@ -302,8 +314,7 @@ def _bootstrap_refit_worker(args):
                       re_formula="~1")
         if vc_formula:
             kwargs["vc_formula"] = vc_formula
-        model = smf.mixedlm(**kwargs).fit(method=["powell"], reml=True,
-                                          maxiter=200)
+        model = smf.mixedlm(**kwargs).fit(reml=True, **MELM_FIT_KWARGS)
         if nested_col:
             return (float(model.vcomp[0]), float(model.scale),
                     float(model.cov_re.iloc[0, 0]))

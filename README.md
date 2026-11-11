@@ -593,6 +593,7 @@ params {
     scReferenceFile   = '/path/to/scRNAseq_reference.RData'
     tissueAnnotation  = '/path/to/annotations.geojson'    // or .csv, or ''
     heAlignmentPath   = '/path/to/he_imagealignment.csv'  // Xenium only, or ''
+    fovOrderPath      = ''                                // optional CSV (columns fov, order): the drift is tested along the rank of this order instead of the rank of the FOV identifier
     pixelSize         = 0.2125                            // µm per pixel
 
     // ── Dataset metadata ────────────────────────────────────────────────

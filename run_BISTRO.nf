@@ -657,6 +657,7 @@ process batch_effect_evaluation {
     def he_arg = heAlignmentPath ? "--he_alignment \"${heAlignmentPath}\"" : ""
     def vc_arg = params.vc_column ? "--vc_column ${params.vc_column}" : ""
     def fe_arg = params.fixed_effect_column ? "--fixed_effect_column ${params.fixed_effect_column}" : ""
+    def order_arg = params.fovOrderPath ? "--fov_order \"${params.fovOrderPath}\"" : ""
     """
     mkdir -p $outputDir
     PUB="${params.output_folder_path}/$outputDir"
@@ -687,6 +688,7 @@ process batch_effect_evaluation {
             $he_arg \\
             $vc_arg \\
             $fe_arg \\
+            $order_arg \\
             --n_jobs ${task.cpus} \\
             --ci_scheme cluster \\
             --use_log
@@ -967,6 +969,9 @@ params.skip_hvg_bench  = params.containsKey('skip_hvg_bench')  ? params.skip_hvg
 // the decision blocks that depend on it as skipped by configuration, and
 // reads no batch-effect file an earlier configuration left in the run folder.
 params.skip_batch_effect = params.containsKey('skip_batch_effect') ? params.skip_batch_effect : false
+// Optional FOV order file of the batch-effect evaluation (CSV with the columns
+// fov and order); empty: the FOV index is the rank of the FOV identifier.
+params.fovOrderPath = params.containsKey('fovOrderPath') ? params.fovOrderPath : ''
 
 workflow {
 
