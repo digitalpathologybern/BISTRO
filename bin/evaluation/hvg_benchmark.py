@@ -95,7 +95,11 @@ def load_hvg_mask(adata, layer_name: str, fraction: float,
     )
     hvg_df = pd.read_csv(hvg_path, index_col=0)
     selected_genes = hvg_df.index[hvg_df[layer_name] == True]  # noqa: E712
-    return adata.var_names.isin(selected_genes)
+    # Gene names in the form used by the HVG tables
+    var_names = pd.Index(adata.var_names).astype(str)
+    for char in ('-', '/', ' ', ':', '_'):
+        var_names = var_names.str.replace(char, '.', regex=False)
+    return np.asarray(var_names.isin(selected_genes))
 
 
 def random_gene_mask(n_genes: int, fraction: float, rng) -> np.ndarray:

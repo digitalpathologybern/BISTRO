@@ -96,7 +96,10 @@ genes$gene_ids <- rownames(genes)
 #######################
 hallmarks <- msigdbr(species="Homo sapiens", collection = "H") #C7 - Sub: IMMUNESIGDB
 
+# Gene symbols in the form used by the HVG tables, one row per gene and gene set
 hallmarks <- hallmarks %>%
+    mutate(gene_symbol = gsub("[-/ :_]", ".", gene_symbol)) %>%
+    distinct(gs_name, gene_symbol, .keep_all = TRUE) %>%
     group_by(gs_name) %>%
     mutate(total_n_genes = n()) %>%
     ungroup()
@@ -158,7 +161,10 @@ ggsave(paste0(output_plot_path, '/Pathway_analysis_top_', filename, 'HVG_Hallmar
 
 hallmarks <- msigdbr(species = "Homo sapiens", collection = "C4", subcollection = "3CA")
 
+# Gene symbols in the form used by the HVG tables, one row per gene and gene set
 hallmarks <- hallmarks %>%
+    mutate(gene_symbol = gsub("[-/ :_]", ".", gene_symbol)) %>%
+    distinct(gs_name, gene_symbol, .keep_all = TRUE) %>%
     group_by(gs_name) %>%
     mutate(total_n_genes = n()) %>%
     ungroup()
