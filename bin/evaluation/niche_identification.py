@@ -308,9 +308,8 @@ def neighbour_blocks(X, weights, max_m, col_chunk=256):
 
     Same values as banksy.embed_banksy.create_nbr_matrix as
     generate_banksy_matrix calls it in pybanksy 1.3.4: the neighbour mean is
-    W_0 X and the term of order m is |W_m X| with the complex weights W_m
-    (generate_banksy_matrix passes its variance_balance argument, False, in
-    the position of `center`, so the neighbourhood is not centred).
+    W_0 X and the term of order m is |W_m X| with the complex weights W_m,
+    the neighbourhood not centred.
     """
     blocks = [X]
     w0 = weights[0].astype(np.float32)
