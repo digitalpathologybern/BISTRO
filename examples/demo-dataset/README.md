@@ -26,7 +26,9 @@ bash run_demo.sh
 
 `run_demo.sh` does three things: generates the simulated inputs, converts the
 reference profiles into the `.RData` InSituType expects, and runs the pipeline
-with `demo.config`.
+with `demo.config` under `-profile full`, the configuration in which the
+per-FOV quality-control signal diagnostic that `demo.config` enables is
+honoured.
 
 To regenerate only the data:
 
@@ -79,7 +81,8 @@ The checks are described in the table below. A run launched with
 `skip_batch_effect = true` is verified with `check_demo.py --skip_batch_effect`:
 the batch-effect outputs must then be absent, the report must record the stage
 as skipped by configuration, and the checks against the injected batch effect
-are reported as skipped.
+are reported as skipped. A run without `-profile full` does not compute the
+per-FOV signal diagnostic, and its checks are reported as skipped.
 
 ### Reference run
 
@@ -90,9 +93,9 @@ For calibration, a verified run of the committed inputs (seed 42, 4 cores,
 |---|---|
 | Wall time | 7 min 28 s |
 | Peak memory | 2.8 GB |
-| Nextflow tasks | 55 |
-| Report | 2.0 MB, self-contained HTML |
-| Verification | 20 checks passed, 0 failed |
+| Nextflow tasks | 67 |
+| Report | 2.3 MB, self-contained HTML |
+| Verification | 24 checks passed, 0 failed |
 
 Headline numbers from that run:
 
@@ -106,6 +109,8 @@ Headline numbers from that run:
 | Mean–variance slope, raw counts | NB, θ = 10 | 1.288 (→ −0.031 under log(x+0.5)) |
 | LRT for the FOV effect | n/a | p ≈ 0, ΔBIC = 1620.1 |
 | End-to-end bias shift over the 16 FOVs | n/a | 37.6 % |
+| Intensity column carrying 0.5 `u_f` | shares the FOV effect | cross-signal r = 0.981 with the library-size intercepts, LRT p = 1.4 × 10⁻⁵¹ |
+| Niches of the `none` layer (λ = 0.8, resolution 0.8) | 3 tissue regions | 9 niches, NMI with the regions 0.514 |
 
 Exact values will shift slightly with BLAS threading and package versions;
 the checks are written to tolerate that.
@@ -167,7 +172,7 @@ which reproduces the `Var = mu + mu²/theta` mean–variance relationship that t
 transformation analysis is built to characterise, at a realistic ~40 % zero
 fraction.
 
-Four things are deliberately planted:
+Five things are deliberately planted:
 
 | Injected | Recovered by |
 |---|---|
@@ -175,6 +180,10 @@ Four things are deliberately planted:
 | systematic decline in `u_f` across FOV index | `drift_slope` / `drift_pearson_r` |
 | 40 cell-type marker genes carrying the between-type variance | HVG selection |
 | 5 cell types with distinct profiles | InSituType annotation |
+| a per-cell intensity column (`mean_dapi`) carrying half of `u_f`, beside a system-probe count without a FOV effect and a per-FOV unassigned-transcript fraction | the per-FOV quality-control signal diagnostic: the FOV effect of the intensity and its correlation with that of library size |
+
+The three simulated tissue regions are laid out in space, so the spatial niche
+step computes its enrichment against them.
 
 Gene symbols are real and free of `-`, `_`, `:`, `/` and spaces, so they pass
 through the R stages' name normalization unchanged.
@@ -245,6 +254,8 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 | `hvg_n_random_repeats` | 2 | 5 |
 | `n_boot_ci` | 20 | 200 |
 | `skip_pathway` | `true` | `false` |
+| `fovSignals` | enabled, `mean_dapi` as the intensity column, `unassigned_transcript_fraction` for the assignment fraction | off |
+| niche grid | the workflow defaults (λ 0, 0.2, 0.8; resolutions 0.5, 0.8, 1.0), 2 CPUs and 4 GB per layer | the same grid, 4 CPUs and 64 GB per layer |
 | `restore_published` | `false` | `true` |
 | executor | `local` | `slurm` |
 

@@ -664,9 +664,16 @@ def check_fov_signals(out_dir, gt, rep):
         without = sorted(set(fitted) - set(series["signal"]))
         if without:
             problems.append(f"no per-FOV series for {', '.join(without)}")
-        not_fitted = sorted(set(summary.index) - set(fitted))
-        if not_fitted:
-            problems.append(f"not fitted: {', '.join(not_fitted)}")
+        # The simulation puts the same number of cells in every FOV, so the
+        # cell density has no variance to model and is reported as not
+        # available; every other signal is fitted.
+        constant_density = table["n_cells"].nunique() == 1
+        for signal in summary.index:
+            want = ("not_available" if signal == "density" and constant_density
+                    else "fitted")
+            if summary.loc[signal, "status"] != want:
+                problems.append(f"{signal}: status {summary.loc[signal, 'status']}, "
+                                f"expected {want}")
     decision_path = os.path.join(out_dir, "decision_summary.csv")
     report_path = os.path.join(out_dir, "BISTRO_report.html")
     if os.path.exists(decision_path):
@@ -683,8 +690,10 @@ def check_fov_signals(out_dir, gt, rep):
     rep.check(
         "Per-FOV signal tables, decision rows and report agree",
         not problems,
-        f"{len(summary)} signals fitted over {gt['n_fovs']} FOVs; one "
-        f"descriptive row each in block 1" if not problems else "; ".join(problems),
+        f"{len(summary)} signals over {gt['n_fovs']} FOVs, "
+        f"{int((summary['status'] == 'fitted').sum())} fitted (the cell density "
+        f"is constant across the simulated FOVs); one descriptive row each in "
+        f"block 1" if not problems else "; ".join(problems),
     )
 
     if intensity in summary.index:
