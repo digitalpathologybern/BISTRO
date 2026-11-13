@@ -389,15 +389,16 @@ inside a single allocation.
 
 | | |
 |---|---|
-| **Wall time** | **9 min 03 s** |
-| Hardware | 4 cores of an AMD EPYC 7742, 16 GB allocated |
-| Peak memory | 2.8 GB |
-| Nextflow tasks | 55 |
-| Disk written | ~163 MB |
+| **Wall time** | **11 min 27 s and 18 min 57 s** (two runs, 2026-11-11 and 2026-11-13) |
+| Hardware | 4 cores of an AMD EPYC 7742, 8 GB allocated |
+| Peak memory | 2.5 GB |
+| Nextflow tasks | 67 |
+| Disk written | ~125 MB (inputs, run folder and work directory) |
 
-Measured on Rocky Linux 9.7 with the versions listed above. Peak memory stayed
-well under the 16 GB allocated, so 8 GB is sufficient; expect a broadly
-similar wall time on any current 4-core desktop.
+Measured on Rocky Linux 9.7 with the versions listed above, with
+`run_demo_slurm.sbatch`'s four steps (inputs, reference, pipeline,
+verification) inside one allocation; the wall time varies with the load of the
+shared file system. Peak memory stays well under the 8 GB allocated.
 
 Both entry points run the same pipeline and the same verification, which
 completes with 24 of 24 checks passing (last verified with
