@@ -1208,14 +1208,14 @@ def plot_ari_heatmap(ari_df):
 # ============================================================================
 # Decision summary (the output of the decision layer)
 # ----------------------------------------------------------------------------
-# Applies the recommendation bands of Supplementary Table 2 of the manuscript
+# Applies the recommendation bands of Supplementary Table 1 of the manuscript
 # to the dataset's own diagnostics and positions them against the values of
 # the benchmark slides. Six blocks, each computed from files the run already
 # writes; a block whose inputs the run did not write (for example the HVG
 # benchmark under skip_hvg_bench = true) is reported as "not computed" with
 # the reason, never silently dropped. The result is written to
 # decision_summary.csv beside the report and rendered as the first section of
-# the report. The Supplementary Table 2 constants live in decision_bands.json;
+# the report. The Supplementary Table 1 constants live in decision_bands.json;
 # the benchmark values live in reference/benchmark_reference_<date>.csv,
 # produced by the BISTRO-benchmark repository and shipped here.
 # ============================================================================
@@ -1297,7 +1297,7 @@ def canonical_layer(name):
 
 
 def load_bands(path=None):
-    """Read the Supplementary Table 2 constants from decision_bands.json."""
+    """Read the Supplementary Table 1 constants from decision_bands.json."""
     with open(path or BANDS_PATH) as fh:
         return json.load(fh)
 
@@ -1473,7 +1473,7 @@ def _not_computed_notice(reason):
 
 def _bias_shift_pct(n_fov, slope):
     """End-to-end bias shift, 100 x (exp((N_FOV - 1) x |slope|) - 1), the
-    formula of Supplementary Table 2: the fitted difference between the last
+    formula of Supplementary Table 1: the fitted difference between the last
     and the first FOV, with the slope of the FOV random intercept u_j on the
     FOV index. The batch-effect stage writes it as bias_shift_pct and the
     decision summary reads that column; this function is the fallback for a
@@ -2005,7 +2005,7 @@ def _row(block, quantity, value, ref_values, band, recommendation, version,
 
 
 def _assign_band(shift, p, cfg):
-    """Supplementary Table 2, block A: negligible when the drift test is not
+    """Supplementary Table 1, block A: negligible when the drift test is not
     significant or the shift is below the lower threshold; moderate up to the
     upper threshold; concerning above it."""
     alpha = float(cfg['alpha'])
@@ -2142,7 +2142,7 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
         f'tau squared = {_fmt(tau2, 5)} (95 percent cluster-bootstrap interval '
         f'{_fmt(ci[0], 5)} to {_fmt(ci[1], 5)}), LRT p = {_fmt_p(lrt_p)}, '
         f'delta BIC = {_fmt(dbic, 1)}.{pos_text}</p>\n'
-        f'<p><b>Recommended action (Supplementary Table 2):</b> {action}</p>\n'
+        f'<p><b>Recommended action (Supplementary Table 1):</b> {action}</p>\n'
         f'{shrink_text}')
 
     # ---- per-FOV quality-control signals, when the run computed them: one
@@ -2546,7 +2546,7 @@ def _block_variance(metrics, inputs, ref, version, bands):
         f'({", ".join(f"{k}: {_fmt(v)}" for k, v in sorted(fam_med.items(), key=lambda kv: kv[1]))}). '
         f'Per normalization, the lowest value is reached with: '
         f'{"; ".join(f"{k}: {v}" for k, v in best_per_norm.items() if v)}.</p>\n'
-        f'<p><b>Supplementary Table 2:</b> {text}</p>\n')
+        f'<p><b>Supplementary Table 1:</b> {text}</p>\n')
     return rows, fig, html, 'computed'
 
 
@@ -2611,7 +2611,7 @@ def _block_goals(metrics, inputs, ref, version, bands):
                f'(median {_fmt(float(ref_order.iloc[0]))}; {coverage}); ' if ref_top
                else (f'no benchmark slide has {g["metric_label"]} at these '
                      f'fractions; ' if ref is not None else ''))
-            + f'Supplementary Table 2 recommends <b>{g["recommended_label"]}</b>. '
+            + f'Supplementary Table 1 recommends <b>{g["recommended_label"]}</b>. '
             f'{g["text"]}</li>')
         panels.append((g['label'], g['metric_label'], higher, order, ref_med, ranks))
 
@@ -2650,7 +2650,7 @@ def _block_goals(metrics, inputs, ref, version, bands):
                  + '.</p>\n')
     caveat = bands.get('cross_method_caveat', {}).get('text', '')
     if caveat:
-        html += f'<p><b>Cross-method comparison (Supplementary Table 2):</b> {caveat}</p>\n'
+        html += f'<p><b>Cross-method comparison (Supplementary Table 1):</b> {caveat}</p>\n'
     status = 'computed' if not missing else \
         'computed in part: ' + '; '.join(f'{lbl} not computed ({rsn})' for lbl, rsn in missing)
     return rows, fig, html, status
@@ -2755,7 +2755,7 @@ def _block_hvg(metrics, inputs, ref, version, bands):
         'HVG selection does not exceed the random null for most layers at any fraction'
     html = (f'<p>{verdict} on this dataset ({"; ".join(parts)}). The delta ARI '
             f'measures clustering stability, not correctness.</p>\n'
-            f'<p><b>Supplementary Table 2:</b> {cfg["text"]}</p>\n')
+            f'<p><b>Supplementary Table 1:</b> {cfg["text"]}</p>\n')
     return rows, fig, html, 'computed'
 
 
@@ -2990,7 +2990,7 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
         shipped under reference/; a path that does not exist is reported and
         the blocks are computed without benchmark positioning.
     bands : dict or None
-        The Supplementary Table 2 constants; None loads decision_bands.json.
+        The Supplementary Table 1 constants; None loads decision_bands.json.
     pathway_dir : str or None
         Where the pathway tables are (default: beside the evaluation tree).
     dataset_name : str or None
@@ -3084,7 +3084,7 @@ def render_decision_summary(summary, csv_path, bands):
     html = (
         '<h2>Decision summary</h2>\n'
         '<p style="font-size:13px;color:#444">The output of the decision layer: '
-        'the recommendation bands of Supplementary Table 2 of the BISTRO '
+        'the recommendation bands of Supplementary Table 1 of the BISTRO '
         'manuscript applied to the diagnostics of this dataset, each positioned '
         'against the same quantity on the benchmark slides (grey). The '
         'percentile rank in the table is the share of benchmark slides whose '
@@ -3645,7 +3645,7 @@ def build_parser():
                    help="directory with the pathway tables (default: the pathway/ "
                         "folder beside results_dir)")
     p.add_argument("--bands", default="",
-                   help="Supplementary Table 2 constants (default: decision_bands.json "
+                   help="Supplementary Table 1 constants (default: decision_bands.json "
                         "beside this script)")
     p.add_argument("--skip_hvg_bench", default="",
                    help="'true' when the run skipped the HVG benchmark, 'false' when "

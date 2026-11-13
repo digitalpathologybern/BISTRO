@@ -54,7 +54,7 @@ DIAGNOSTIC LAYER (one evaluation per normalization layer)
 
 DECISION LAYER
   BISTRO_report.html: all diagnostics for this dataset in one report,
-  to be read with the manuscript's recommendations (Supplementary Table 2)
+  to be read with the manuscript's recommendations (Supplementary Table 1)
 ```
 
 Normalizations evaluated: `none`, `cpm`, `cp10k`, `cp100`, `tmm`, `scran`,
@@ -98,7 +98,7 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 │   ├── requirements-lock.txt         # Exact pins, the install path
 │   ├── environment.yml               # Readable list of direct dependencies
 │   ├── install_R_packages.R          # R dependency installer and checker
-│   └── R_packages.csv                # All 371 R packages, provenance only
+│   └── R_packages.csv                # All 371 R installations (345 packages), provenance only
 ├── reference/
 │   └── benchmark_reference_<date>.csv   # benchmark values for the report's decision summary (+ .json sidecar)
 ├── examples/
@@ -176,8 +176,11 @@ which pins all 114 packages including transitive dependencies.
 
 ### R packages
 
-Full manifest of all 371 packages in
-[`envs/R_packages.csv`](envs/R_packages.csv). The ones that matter:
+Full manifest of the 345 packages R loads in
+[`envs/R_packages_installed.csv`](envs/R_packages_installed.csv) (the pinned
+installer reads it); [`envs/R_packages.csv`](envs/R_packages.csv) lists all 371
+installations, 26 packages being present both in the R module and in the user
+library. The ones that matter:
 
 | Package | Version | Role |
 |---|---|---|
@@ -303,9 +306,13 @@ and pulls InSituType from GitHub; CRAN and Bioconductor resolve the transitive
 dependencies. Add `--optional` to include `scGSVA`, needed only for the GSVA
 step that is disabled by default.
 
-`envs/R_packages.csv` records all 371 packages present in the environment that
-produced the manuscript results. It is a provenance record, not an install
-list. Installing the direct dependencies is faster and less brittle.
+To reproduce the manuscript environment instead, install the versions it was
+computed with: `Rscript envs/install_R_packages_pinned.R` (R 4.4.2,
+Bioconductor 3.20; `--check` only reports what is missing or at another
+version). It reads `envs/R_packages_installed.csv`, the 345 packages R loaded
+in that environment. `envs/R_packages.csv` records all 371 installations
+present there (26 packages in two libraries); it is a provenance record, not an
+install list.
 
 ### 6. Verify
 
@@ -1040,7 +1047,7 @@ report section and of every decision block.
 ### Decision summary
 
 The report opens with a decision summary, the output of the decision layer:
-the recommendation bands of Supplementary Table 2 of the manuscript applied to
+the recommendation bands of Supplementary Table 1 of the manuscript applied to
 the diagnostics of this dataset, each positioned against the same quantity on
 the benchmark slides. It has seven blocks: field of view (FOV) drift, with its
 band and recommended action; residual FOV effect by normalization; variance
@@ -1069,7 +1076,7 @@ the status of the table. The current table,
 of the 2026-11-11 cohort; its spatial niche rows (block 7) cover the 11 slides
 on which the niche step was run, and the dataset under analysis is left out of
 its own benchmark values when it is one of the benchmark slides. Set
-`params.benchmarkReference` in the config to use another table. The Supplementary Table 2 constants are in
+`params.benchmarkReference` in the config to use another table. The Supplementary Table 1 constants are in
 `bin/report/decision_bands.json`. Each row states what its diagnostic measures
 (column `evidence_class`): `statistical`, a property of the data
 representation itself, before any clustering or annotation (FOV drift,
@@ -1110,9 +1117,15 @@ symlink and, if only the checkpoints remain, reuses them.
 
 ## Reproducing the manuscript results
 
-Every quantitative result in the manuscript comes from running this pipeline
-once per dataset, with the config committed here. There are no manual steps
-between the pipeline output and the reported numbers.
+Every per-slide result in the manuscript comes from running this pipeline once
+per dataset, with the config committed here and `-profile full`. Two steps of
+the manuscript cohort ran on the published outputs of those runs rather than
+inside them: the batch-effect evaluation (the runs set
+`skip_batch_effect = true`; the stage then ran on their normalized layers with
+200 bootstrap draws) and the spatial niche step (on 11 slides). The
+cross-dataset tables, the reference table of the decision summary and the
+figures are built from the run folders by
+[BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark).
 
 > **Data availability.** The processed `filtered.zarr` archives, scRNA-seq
 > references and tissue annotations are deposited at
@@ -1121,7 +1134,28 @@ between the pipeline output and the reported numbers.
 > repoint `zarrFile`, `scReferenceFile`, `tissueAnnotation`,
 > `output_folder_path` and `workDir` at your copy of the deposited data.
 
-### The 20 datasets
+### Random seeds
+
+Every stochastic step that changes a result has a fixed seed:
+
+| Step | Script | Seed |
+|---|---|---|
+| SpaNorm | `bin/normalization/spanorm.R` | `set.seed(0)` |
+| scran (the subsample of up to 50,000 cells for the size factors) | `bin/normalization/scran_norm.R` | `set.seed(42)` |
+| scTransform (its subsample of 5,000 cells) | `bin/normalization/scTransform_norm.R` | the `seed.use` default of Seurat's `SCTransform`, 1448145 |
+| Bootstrap interval of the FOV variance | `bin/evaluation/batch_effect.py`, `utils/helpers.py` | 42; draw b uses 42 + b |
+| Subsample of 50,000 cells of the batch-effect cell overview | `bin/evaluation/batch_effect.py` | 42 |
+| HVG benchmark (PCA, neighbours, Leiden, bootstraps, random gene sets, repeats) | `bin/evaluation/hvg_benchmark.py` | `hvg_seed` (42 in every config); bootstrap b uses `hvg_seed` + b, the random gene sets `hvg_seed` + 9999, repeat r `hvg_seed` + r |
+| Spatial niches (PCA, Leiden) | `bin/evaluation/niche_identification.py` | `niche_seed` (1234); replicate i uses `niche_seed` + i |
+| Subsamples and jitter of the report | `bin/report/generate_report.py`, `utils/helpers.py` | 0 |
+| Demo dataset | `examples/demo-dataset/make_demo_dataset.py` | 42; the per-FOV signal columns 43 |
+
+The cell-type annotation (`insitutypeML`, supervised) draws no random numbers.
+The colours of the cell types (`bin/plotters/create_colormap.R`) are drawn
+without a seed; they change the plots, not a result. The GSVA plot, disabled by
+default, sets `set.seed(123)`.
+
+### The 22 configurations
 
 | Config | `datasetName` | Platform | Panel | Tissue |
 |---|---|---|---|---|
@@ -1145,13 +1179,16 @@ between the pipeline output and the reported numbers.
 | `xenium-cancerBreastS1R2.config` | Xenium-CancerBreast-S1R2-300 | Xenium | 300 | Breast |
 | `xenium-cancerBreastS2.config` | Xenium-CancerBreast-S2-300 | Xenium | 300 | Breast |
 | `xenium-normalColon-300.config` | Xenium-HealthyColon-300 | Xenium | 300 | Colon |
+| `xenium-cancerOvarian-5k.config` | Xenium-CancerOvarian-5k | Xenium | 5k | Ovary |
+| `xenium-cancerCervical-5k.config` | Xenium-CancerCervical-5k | Xenium | 5k | Cervix |
 
 `hvgThreshold = '0.75'` throughout. CosMx datasets use
 `separate_fovs = '1'` and `add_global = '1'`; MERSCOPE and Xenium use `'0'`
-and `'0'`. Three configs deviate deliberately:
+and `'0'`. Five configs deviate deliberately:
 
-- **`xenium-cancerBreast-5k.config`**: `separate_fovs = '1'` with
-  `add_global = '0'`, the only Xenium dataset run per-FOV, because of the
+- **`xenium-cancerBreast-5k.config`, `xenium-cancerOvarian-5k.config`,
+  `xenium-cancerCervical-5k.config`**: `separate_fovs = '1'` with
+  `add_global = '0'`, the only Xenium datasets run per-FOV, because of the
   5,000-plex panel size.
 - **`TMA_1404.config`**: the only one with `skip_hvg_bench = true` and with
   `vc_column = 'patient'`, since a TMA carries multiple patients per slide.
@@ -1169,6 +1206,8 @@ and `'0'`. Three configs deviate deliberately:
 | `Liver_HCA.RData` | CosMx-NormalLiver-1k |
 | `Pancreas_HCA.RData` | CosMx-Pancreas-18k |
 | `LungCancer.RData` | MERSCOPE-LungCancer |
+| `OvarianCancer.RData` | Xenium-CancerOvarian-5k |
+| `CervicalCancer.RData` | Xenium-CancerCervical-5k |
 | `LiuX_CRC_LiverMet_Reference_Profile.RData` | TMA1404 |
 
 ### Running them
@@ -1184,7 +1223,7 @@ done
 
 In practice these were submitted individually, because a single 18k-plex dataset
 needs up to 768 GB for the scran and SpaNorm steps and produces 100–400 GB of
-intermediate matrices, so running all 20 concurrently is not realistic. Budget
+intermediate matrices, so running all 22 concurrently is not realistic. Budget
 several hours to a day per large dataset.
 
 ### Where each result comes from
@@ -1197,8 +1236,8 @@ several hours to a day per large dataset.
 | §2.4 Annotation agreement | `evaluation/annotation_agreement/<datasetName>_pairwise_ari_0.75.csv` |
 | All figures | `BISTRO_report.html`, plus the per-step `plots/` directory |
 
-Cross-dataset summary figures aggregate the per-dataset CSVs above over all 20
-runs.
+Cross-dataset summary figures aggregate the per-dataset CSVs above over the 21
+benchmark slides.
 
 ---
 

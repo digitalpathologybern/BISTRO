@@ -8,7 +8,9 @@
 # Source of truth: envs/R_packages_installed.csv, generated on 2026-09-10 from the library
 # that produced the published results
 # (/storage/research/igmp_dp_workspace/carreno_jose/R/x86_64-pc-linux-gnu-library/4.4),
-# 371 packages, R R version 4.4.2 (2024-10-31), Bioconductor 3.20.
+# 345 packages (371 installations: 26 are present both in the R module and in the user
+# library, and the manifest keeps the copy R loads), R version 4.4.2 (2024-10-31),
+# Bioconductor 3.20.
 #
 # renv is not available on this cluster, so the pin is driven from the manifest instead of
 # from a renv.lock. Bioconductor packages are pinned by pinning the Bioconductor RELEASE,

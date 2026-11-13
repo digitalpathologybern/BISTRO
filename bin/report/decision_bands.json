@@ -1,5 +1,5 @@
 {
-  "source": "Supplementary Table 2 (Recommendations) of the BISTRO manuscript. These are the only constants the decision summary of the report uses; the benchmark values come from reference/benchmark_reference_<date>.csv.",
+  "source": "Supplementary Table 1 (Recommendations) of the BISTRO manuscript. These are the only constants the decision summary of the report uses; the benchmark values come from reference/benchmark_reference_<date>.csv.",
   "fov_drift": {
     "bias_shift_formula": "100 * (exp((n_fov - 1) * abs(drift_slope)) - 1), with drift_slope the slope of the per-FOV random intercept u_j of the raw-counts layer against the FOV index, as batch_effect.py writes it in bias_shift_pct",
     "pvalue_column": "drift_pearson_p",
@@ -63,7 +63,7 @@
       "higher_is_better": true,
       "recommended": ["scTransform"],
       "recommended_label": "scTransform",
-      "text": "Highest marker AUROC (0.84; SpaNorm-pearson close, 0.82); the only method to fully decorrelate PC1 from expression magnitude."
+      "text": "Highest marker AUROC (0.84; SpaNorm-pearson close, 0.83); the only method to fully decorrelate PC1 from expression magnitude."
     },
     "pathway_neutral_baseline": {
       "label": "Exploratory, pathway-neutral baseline",
