@@ -1,0 +1,433 @@
+{
+  "table": "benchmark_reference_2026-11-13.csv",
+  "status": "final",
+  "built": "2026-11-13",
+  "builder": "BISTRO-benchmark/reference/build_reference.py",
+  "builder_commit": "e9469db",
+  "bistro_commit_at_build": "ded3989",
+  "pipeline_commits": {
+    "2026-11-11": "5a46b30"
+  },
+  "stage_commits": {
+    "batch_effect": "661b6ce",
+    "niche": "c91be5f"
+  },
+  "cohort": "2026-11-11",
+  "n_slides": 21,
+  "n_benchmark_slides": 21,
+  "pending": [],
+  "excluded": [
+    "in-house-tma"
+  ],
+  "per_run_sha256": "aa6e1984f2d64bbfbf29700b3d3f697402f087081e9d8c2fc02972a28b0ecffd",
+  "niche_sources": [
+    "CosMx-Colon-18k-12",
+    "CosMx-NormalPancreas-18k",
+    "MERFISH-Brain-1K",
+    "MERFISH-ColonCancer-500-P1",
+    "MERFISH-LiverCancer-500-P1",
+    "MERFISH-LungCancer-500-P1",
+    "Xenium-BreastCancer-300-S1R1",
+    "Xenium-BreastCancer-5K",
+    "Xenium-CervicalCancer-5K",
+    "Xenium-Colon-300",
+    "Xenium-OvarianCancer-5K"
+  ],
+  "niche_hvg_threshold": 0.75,
+  "niche_regions_not_reported": [
+    "CosMx-Colon-18k-12"
+  ],
+  "slides": [
+    {
+      "run": "CosMx-Colon-18k-11",
+      "dataset": "CosMx-ColonCancer-11-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 311,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-Colon-18k-12",
+      "dataset": "CosMx-ColonCancer-12-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 613,
+      "n_niche_rows": 297
+    },
+    {
+      "run": "CosMx-Colon-18k-21",
+      "dataset": "CosMx-ColonCancer-21-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 312,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-Colon-18k-22",
+      "dataset": "CosMx-ColonCancer-22-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 256,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-Colon-18k-23",
+      "dataset": "CosMx-ColonCancer-23-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 306,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-Colon-18k-24",
+      "dataset": "CosMx-ColonCancer-24-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 311,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-LiverCancer-1k",
+      "dataset": "CosMx-LiverCancer-1k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 321,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-LiverNormal-1k",
+      "dataset": "CosMx-NormalLiver-1k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 320,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "CosMx-NormalPancreas-18k",
+      "dataset": "CosMx-Pancreas-18k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 621,
+      "n_niche_rows": 297
+    },
+    {
+      "run": "CosMx-PrefrontalCortex-6k",
+      "dataset": "CosMx-PrefrontallCortex-6k",
+      "platform": "CosMx",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 312,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "MERFISH-Brain-1K",
+      "dataset": "MERSCOPE-Brain-1k",
+      "platform": "MERSCOPE",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 608,
+      "n_niche_rows": 297
+    },
+    {
+      "run": "MERFISH-ColonCancer-500-P1",
+      "dataset": "MERSCOPE-ColonCancer-P1-500",
+      "platform": "MERSCOPE",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 563,
+      "n_niche_rows": 297
+    },
+    {
+      "run": "MERFISH-LiverCancer-500-P1",
+      "dataset": "MERSCOPE-LiverCancer-P1-500",
+      "platform": "MERSCOPE",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 611,
+      "n_niche_rows": 297
+    },
+    {
+      "run": "MERFISH-LungCancer-500-P1",
+      "dataset": "MERSCOPE-LungCancer-P1-500",
+      "platform": "MERSCOPE",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 612,
+      "n_niche_rows": 297
+    },
+    {
+      "run": "Xenium-BreastCancer-300-S1R1",
+      "dataset": "Xenium-CancerBreast-S1R1-300",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 852,
+      "n_niche_rows": 594
+    },
+    {
+      "run": "Xenium-BreastCancer-300-S1R2",
+      "dataset": "Xenium-CancerBreast-S1R2-300",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 258,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "Xenium-BreastCancer-300-S2",
+      "dataset": "Xenium-CancerBreast-S2-300",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 306,
+      "n_niche_rows": 0
+    },
+    {
+      "run": "Xenium-BreastCancer-5K",
+      "dataset": "Xenium-CancerBreast-5k",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 898,
+      "n_niche_rows": 594
+    },
+    {
+      "run": "Xenium-CervicalCancer-5K",
+      "dataset": "Xenium-CancerCervical-5k",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 896,
+      "n_niche_rows": 594
+    },
+    {
+      "run": "Xenium-Colon-300",
+      "dataset": "Xenium-HealthyColon-300",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 845,
+      "n_niche_rows": 594
+    },
+    {
+      "run": "Xenium-OvarianCancer-5K",
+      "dataset": "Xenium-CancerOvarian-5k",
+      "platform": "Xenium",
+      "cohort_date": "2026-11-11",
+      "bistro_commit": "5a46b30",
+      "n_rows": 897,
+      "n_niche_rows": 594
+    }
+  ],
+  "skipped": [],
+  "inputs_missing": {
+    "CosMx-Colon-18k-11": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-Colon-18k-21": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-Colon-18k-22": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-Colon-18k-23": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-Colon-18k-24": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-LiverCancer-1k": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-LiverNormal-1k": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "CosMx-PrefrontalCortex-6k": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "Xenium-BreastCancer-300-S1R2": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    },
+    "Xenium-BreastCancer-300-S2": {
+      "niche": "no niche/*_niche_summary_*.csv under the evaluation folder (the niche step was skipped)"
+    }
+  },
+  "metrics": [
+    "bias_shift_pct",
+    "binned_cv",
+    "delta_ari_hvg_random",
+    "delta_bic",
+    "drift_p",
+    "drift_r",
+    "drift_slope",
+    "fit_status",
+    "icc_reml",
+    "lrt_p",
+    "marker_auroc",
+    "mean_ari_vs_others",
+    "n_fov",
+    "n_niches[l0.0,r0.5]",
+    "n_niches[l0.0,r0.8]",
+    "n_niches[l0.0,r1.0]",
+    "n_niches[l0.2,r0.5]",
+    "n_niches[l0.2,r0.8]",
+    "n_niches[l0.2,r1.0]",
+    "n_niches[l0.8,r0.5]",
+    "n_niches[l0.8,r0.8]",
+    "n_niches[l0.8,r1.0]",
+    "niche_chaos[l0.0,r0.5]",
+    "niche_chaos[l0.0,r0.8]",
+    "niche_chaos[l0.0,r1.0]",
+    "niche_chaos[l0.2,r0.5]",
+    "niche_chaos[l0.2,r0.8]",
+    "niche_chaos[l0.2,r1.0]",
+    "niche_chaos[l0.8,r0.5]",
+    "niche_chaos[l0.8,r0.8]",
+    "niche_chaos[l0.8,r1.0]",
+    "niche_max_enrichment[l0.0,r0.5]",
+    "niche_max_enrichment[l0.0,r0.8]",
+    "niche_max_enrichment[l0.0,r1.0]",
+    "niche_max_enrichment[l0.2,r0.5]",
+    "niche_max_enrichment[l0.2,r0.8]",
+    "niche_max_enrichment[l0.2,r1.0]",
+    "niche_max_enrichment[l0.8,r0.5]",
+    "niche_max_enrichment[l0.8,r0.8]",
+    "niche_max_enrichment[l0.8,r1.0]",
+    "niche_mean_ari_vs_others[l0.0,r0.5]",
+    "niche_mean_ari_vs_others[l0.0,r0.8]",
+    "niche_mean_ari_vs_others[l0.0,r1.0]",
+    "niche_mean_ari_vs_others[l0.2,r0.5]",
+    "niche_mean_ari_vs_others[l0.2,r0.8]",
+    "niche_mean_ari_vs_others[l0.2,r1.0]",
+    "niche_mean_ari_vs_others[l0.8,r0.5]",
+    "niche_mean_ari_vs_others[l0.8,r0.8]",
+    "niche_mean_ari_vs_others[l0.8,r1.0]",
+    "niche_nmi_fov_region[l0.0,r0.5]",
+    "niche_nmi_fov_region[l0.0,r0.8]",
+    "niche_nmi_fov_region[l0.0,r1.0]",
+    "niche_nmi_fov_region[l0.2,r0.5]",
+    "niche_nmi_fov_region[l0.2,r0.8]",
+    "niche_nmi_fov_region[l0.2,r1.0]",
+    "niche_nmi_fov_region[l0.8,r0.5]",
+    "niche_nmi_fov_region[l0.8,r0.8]",
+    "niche_nmi_fov_region[l0.8,r1.0]",
+    "niche_nmi_region[l0.0,r0.5]",
+    "niche_nmi_region[l0.0,r0.8]",
+    "niche_nmi_region[l0.0,r1.0]",
+    "niche_nmi_region[l0.2,r0.5]",
+    "niche_nmi_region[l0.2,r0.8]",
+    "niche_nmi_region[l0.2,r1.0]",
+    "niche_nmi_region[l0.8,r0.5]",
+    "niche_nmi_region[l0.8,r0.8]",
+    "niche_nmi_region[l0.8,r1.0]",
+    "pathway_neutrality",
+    "response_class",
+    "shrinkage_factor",
+    "spatial_coherence",
+    "tau2_none"
+  ],
+  "slides_per_metric": {
+    "bias_shift_pct": 21,
+    "binned_cv": 21,
+    "delta_ari_hvg_random": 21,
+    "delta_bic": 21,
+    "drift_p": 21,
+    "drift_r": 21,
+    "drift_slope": 21,
+    "fit_status": 21,
+    "icc_reml": 21,
+    "lrt_p": 21,
+    "marker_auroc": 16,
+    "mean_ari_vs_others": 21,
+    "n_fov": 21,
+    "n_niches[l0.0,r0.5]": 11,
+    "n_niches[l0.0,r0.8]": 11,
+    "n_niches[l0.0,r1.0]": 11,
+    "n_niches[l0.2,r0.5]": 11,
+    "n_niches[l0.2,r0.8]": 11,
+    "n_niches[l0.2,r1.0]": 11,
+    "n_niches[l0.8,r0.5]": 11,
+    "n_niches[l0.8,r0.8]": 11,
+    "n_niches[l0.8,r1.0]": 11,
+    "niche_chaos[l0.0,r0.5]": 11,
+    "niche_chaos[l0.0,r0.8]": 11,
+    "niche_chaos[l0.0,r1.0]": 11,
+    "niche_chaos[l0.2,r0.5]": 11,
+    "niche_chaos[l0.2,r0.8]": 11,
+    "niche_chaos[l0.2,r1.0]": 11,
+    "niche_chaos[l0.8,r0.5]": 11,
+    "niche_chaos[l0.8,r0.8]": 11,
+    "niche_chaos[l0.8,r1.0]": 11,
+    "niche_max_enrichment[l0.0,r0.5]": 5,
+    "niche_max_enrichment[l0.0,r0.8]": 5,
+    "niche_max_enrichment[l0.0,r1.0]": 5,
+    "niche_max_enrichment[l0.2,r0.5]": 5,
+    "niche_max_enrichment[l0.2,r0.8]": 5,
+    "niche_max_enrichment[l0.2,r1.0]": 5,
+    "niche_max_enrichment[l0.8,r0.5]": 5,
+    "niche_max_enrichment[l0.8,r0.8]": 5,
+    "niche_max_enrichment[l0.8,r1.0]": 5,
+    "niche_mean_ari_vs_others[l0.0,r0.5]": 11,
+    "niche_mean_ari_vs_others[l0.0,r0.8]": 11,
+    "niche_mean_ari_vs_others[l0.0,r1.0]": 11,
+    "niche_mean_ari_vs_others[l0.2,r0.5]": 11,
+    "niche_mean_ari_vs_others[l0.2,r0.8]": 11,
+    "niche_mean_ari_vs_others[l0.2,r1.0]": 11,
+    "niche_mean_ari_vs_others[l0.8,r0.5]": 11,
+    "niche_mean_ari_vs_others[l0.8,r0.8]": 11,
+    "niche_mean_ari_vs_others[l0.8,r1.0]": 11,
+    "niche_nmi_fov_region[l0.0,r0.5]": 5,
+    "niche_nmi_fov_region[l0.0,r0.8]": 5,
+    "niche_nmi_fov_region[l0.0,r1.0]": 5,
+    "niche_nmi_fov_region[l0.2,r0.5]": 5,
+    "niche_nmi_fov_region[l0.2,r0.8]": 5,
+    "niche_nmi_fov_region[l0.2,r1.0]": 5,
+    "niche_nmi_fov_region[l0.8,r0.5]": 5,
+    "niche_nmi_fov_region[l0.8,r0.8]": 5,
+    "niche_nmi_fov_region[l0.8,r1.0]": 5,
+    "niche_nmi_region[l0.0,r0.5]": 5,
+    "niche_nmi_region[l0.0,r0.8]": 5,
+    "niche_nmi_region[l0.0,r1.0]": 5,
+    "niche_nmi_region[l0.2,r0.5]": 5,
+    "niche_nmi_region[l0.2,r0.8]": 5,
+    "niche_nmi_region[l0.2,r1.0]": 5,
+    "niche_nmi_region[l0.8,r0.5]": 5,
+    "niche_nmi_region[l0.8,r0.8]": 5,
+    "niche_nmi_region[l0.8,r1.0]": 5,
+    "pathway_neutrality": 21,
+    "response_class": 21,
+    "shrinkage_factor": 21,
+    "spatial_coherence": 21,
+    "tau2_none": 21
+  },
+  "n_rows": 11029,
+  "columns": [
+    "dataset",
+    "platform",
+    "layer",
+    "transformation",
+    "hvg_fraction",
+    "metric",
+    "value",
+    "ci_lower",
+    "ci_upper",
+    "bistro_commit",
+    "cohort_date"
+  ],
+  "notes": [
+    "Final: built from the 21 benchmark slides of the cohort 2026-11-11.",
+    "The in-house tissue microarray is never part of the reference.",
+    "Values are computed by collect_run_metrics of the BISTRO report generator, the same function that computes them for a new dataset.",
+    "Rows of an input group computed in a pass of its own carry the commit of that pass in bistro_commit (stage_commits).",
+    "Niche rows of the slides in niche_sources are read from the outputs of the niche step run on the cohort's normalized layers."
+  ]
+}

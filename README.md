@@ -1064,9 +1064,12 @@ and `reference_version`.
 The benchmark values come from `reference/benchmark_reference_<date>.csv`,
 built by the [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark) repository from the benchmark runs and shipped
 here with a sidecar `.json` that records the pipeline commits, the cohort and
-the status of the table; the current table is provisional (20 of the 21
-benchmark slides). Set `params.benchmarkReference` in the config to use another
-table. The Supplementary Table 2 constants are in
+the status of the table. The current table,
+`reference/benchmark_reference_2026-11-13.csv`, holds the 21 benchmark slides
+of the 2026-11-11 cohort; its spatial niche rows (block 7) cover the 11 slides
+on which the niche step was run, and the dataset under analysis is left out of
+its own benchmark values when it is one of the benchmark slides. Set
+`params.benchmarkReference` in the config to use another table. The Supplementary Table 2 constants are in
 `bin/report/decision_bands.json`. Each row states what its diagnostic measures
 (column `evidence_class`): `statistical`, a property of the data
 representation itself, before any clustering or annotation (FOV drift,
