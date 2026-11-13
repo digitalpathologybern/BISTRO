@@ -234,7 +234,7 @@ Memory is the binding constraint, and it scales with cells × genes:
 
 | Workload | Cores | Memory | Disk |
 |---|---|---|---|
-| **Demo** (2,000 cells × 200 genes) | 2–4 | **8 GB** is ample; measured peak 2.8 GB | ~200 MB |
+| **Demo** (2,000 cells × 200 genes) | 2–4 | **8 GB** is ample; measured peak 2.4 to 2.7 GiB | ~200 MB |
 | Small panel (~10⁵ cells × 300–1,000 genes) | 4–8 | 32–64 GB | ~50 GB |
 | Manuscript datasets (up to ~10⁶ cells × 18,000 genes) | 6+ | **256 GB**, and **768 GB** for scran and SpaNorm | 100–400 GB per dataset |
 
@@ -391,7 +391,7 @@ inside a single allocation.
 |---|---|
 | **Wall time** | **11 min 27 s to 20 min 43 s** (three runs, 2026-11-11 and 2026-11-13) |
 | Hardware | 4 cores of an AMD EPYC 7742, 8 GB allocated |
-| Peak memory | 2.5 to 2.7 GiB |
+| Peak memory | 2.4 to 2.7 GiB |
 | Nextflow tasks | 67 |
 | Disk written | ~125 MB (inputs, run folder and work directory) |
 
