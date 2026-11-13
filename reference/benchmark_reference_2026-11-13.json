@@ -4,7 +4,7 @@
   "built": "2026-11-13",
   "builder": "BISTRO-benchmark/reference/build_reference.py",
   "builder_commit": "e9469db",
-  "bistro_commit_at_build": "ded3989",
+  "bistro_commit_at_build": "10fe1cd",
   "pipeline_commits": {
     "2026-11-11": "5a46b30"
   },
