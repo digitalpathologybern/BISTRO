@@ -389,9 +389,9 @@ inside a single allocation.
 
 | | |
 |---|---|
-| **Wall time** | **11 min 27 s and 18 min 57 s** (two runs, 2026-11-11 and 2026-11-13) |
+| **Wall time** | **11 min 27 s to 20 min 43 s** (three runs, 2026-11-11 and 2026-11-13) |
 | Hardware | 4 cores of an AMD EPYC 7742, 8 GB allocated |
-| Peak memory | 2.5 GB |
+| Peak memory | 2.5 to 2.7 GiB |
 | Nextflow tasks | 67 |
 | Disk written | ~125 MB (inputs, run folder and work directory) |
 

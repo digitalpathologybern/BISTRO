@@ -87,7 +87,7 @@ per-FOV signal diagnostic, and its checks are reported as skipped.
 ### Reference run
 
 For calibration, a verified run of the committed inputs (seed 42, 4 cores,
-16 GB, Nextflow 24.04.4, R 4.4.2):
+8 GB, Nextflow 24.04.4, R 4.4.2):
 
 | | |
 |---|---|
