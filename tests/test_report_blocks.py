@@ -185,3 +185,28 @@ def test_block1_shows_no_signal_table_when_the_run_did_not_compute_it(tmp_path):
     rows = summary['table']
     assert not rows['quantity'].str.startswith('signal_drift_r[').any()
     assert 'Descriptive' not in summary['blocks'][0]['html']
+
+
+def test_pathway_neutrality_leaves_out_gene_sets_retained_equally_by_every_method(tmp_path):
+    # six methods: one gene set separates the last method (|z| = 2.04), one is
+    # retained in the same share by all six (no z-score), one is graded
+    methods = [f'm{i}' for i in range(1, 7)]
+    shares = {'SET_A': [10, 10, 10, 10, 10, 40],
+              'SET_B': [2.7777777777777777] * 6,
+              'SET_C': [1, 2, 3, 4, 5, 6]}
+    assert pd.Series(shares['SET_B']).std() != 0
+    rows = [{'gs_name': gs, 'total_n_genes': 36, 'total_genes_overlap': 1,
+             'percentage_overlap': v, 'method': m}
+            for gs, values in shares.items() for m, v in zip(methods, values)]
+    pathway = tmp_path / 'pathway'
+    pathway.mkdir()
+    pd.DataFrame(rows).to_csv(pathway / 'pathway_analysis_top_0.5_HVG_Hallmarks.csv',
+                              index=False)
+    (tmp_path / 'evaluation').mkdir()
+    metrics, inputs = gr.collect_run_metrics(str(tmp_path / 'evaluation'),
+                                             pathway_dir=str(pathway),
+                                             dataset_name='synthetic')
+    assert inputs['pathway']['found']
+    share = metrics[metrics['metric'] == 'pathway_neutrality'].set_index('layer')['value']
+    assert share['m6'] == pytest.approx(0.5)
+    assert (share.drop('m6') == 0).all()

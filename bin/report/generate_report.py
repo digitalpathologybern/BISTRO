@@ -1210,7 +1210,7 @@ def plot_ari_heatmap(ari_df):
 # ----------------------------------------------------------------------------
 # Applies the recommendation bands of Supplementary Table 1 of the manuscript
 # to the dataset's own diagnostics and positions them against the values of
-# the benchmark slides. Six blocks, each computed from files the run already
+# the benchmark slides. Seven blocks, each computed from files the run already
 # writes; a block whose inputs the run did not write (for example the HVG
 # benchmark under skip_hvg_bench = true) is reported as "not computed" with
 # the reason, never silently dropped. The result is written to
@@ -1771,8 +1771,12 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
             # a (gene set, method) pair absent from the table kept no gene of
             # that set
             pivot = pivot.fillna(0.0)
-            z = pivot.sub(pivot.mean(axis=1), axis=0).div(
-                pivot.std(axis=1).replace(0, np.nan), axis=0)
+            # a gene set retained in the same share by every method has no
+            # z-score; its spread decides, because the floating-point
+            # standard deviation of equal values need not be exactly zero
+            spread = pivot.max(axis=1) - pivot.min(axis=1)
+            sd = pivot.std(axis=1).where(spread > 0)
+            z = pivot.sub(pivot.mean(axis=1), axis=0).div(sd, axis=0)
             defined = z.notna().sum(axis=0)
             flagged = (z.abs() > z_flag).sum(axis=0)
             for method in pivot.columns:
