@@ -785,6 +785,16 @@ def test_report_block2_groups_the_layers_by_class(report_run):
     assert band['delta_bic[areaNorm]'] == 'not fitted'
     assert 'per-cell mean residual' in html and 'Not fitted' in html
     assert len(fig.axes) == 2                      # two panels, never two scales on one axis
+    # the constant layer is a grey row of the library-size panel, below its bars
+    top = fig.axes[0]
+    ticks = dict(zip([t.get_text() for t in top.get_yticklabels()], top.get_yticks()))
+    assert set(ticks) == {'none', 'cp10k'}
+    assert ticks['cp10k'] > ticks['none']          # inverted axis: further down
+    assert _grey_bands(top) == 1
+    assert 'Grey rows (cp10k)' in html
+    assert gr.NO_VARIABILITY_LABEL in _figure_texts(fig)
+    assert 'applicable' not in ' '.join(_figure_texts(fig)).lower()
+    assert 'applicable' not in html.lower()
     plt.close(fig)
 
     rows1, fig1, html1, status1 = gr._block_fov_drift(metrics, inputs, None, 'no reference', bands)
@@ -795,20 +805,55 @@ def test_report_block2_groups_the_layers_by_class(report_run):
     plt.close(fig1)
 
 
-def test_report_section_plots_take_the_fitted_layers(report_run):
+def _grey_bands(ax):
+    """Number of patches of an axes in the colour of the grey rows."""
+    import matplotlib.colors as mcolors
+    import generate_report as gr
+    return sum(mcolors.to_hex(p.get_facecolor()) == gr.NO_VARIABILITY_COLOR.lower()
+               for p in ax.patches)
+
+
+def _figure_texts(fig):
+    import matplotlib.text as mtext
+    return [t.get_text() for t in fig.findobj(mtext.Text)]
+
+
+def test_report_section_plots_list_the_constant_layers_as_grey_rows(report_run):
     import matplotlib.pyplot as plt
     import generate_report as gr
     results_dir, summary = report_run
+    constant = gr.constant_layers(summary)
+    assert constant == ['cp10k']
     fig = gr.plot_delta_bic(summary)
     labels = [t.get_text() for ax in fig.axes for t in ax.get_yticklabels()]
-    assert sorted(labels) == ['none', 'scTransform']      # no constant, no failed layer
+    assert sorted(labels) == ['cp10k', 'none', 'scTransform']   # no failed layer
     assert len(fig.axes) == 2
+    lib = fig.axes[0]
+    ticks = dict(zip([t.get_text() for t in lib.get_yticklabels()], lib.get_yticks()))
+    assert ticks['cp10k'] < ticks['none']          # below the bars of its group
+    assert _grey_bands(lib) == 1 and _grey_bands(fig.axes[1]) == 0
+    texts = _figure_texts(fig)
+    assert gr.NO_VARIABILITY_LABEL in texts        # one key entry for the grey rows
+    assert 'applicable' not in ' '.join(texts).lower()
     plt.close(fig)
     ints = pd.read_csv(results_dir / 'batch_effect' / 'synthetic_random_intercepts.csv')
     assert gr._library_size_layers(ints) == ['none']
-    fig = gr.plot_drift_and_sd(ints)
-    assert fig is not None
+    fig = gr.plot_drift_and_sd(ints, constant=constant)
+    sd_ax = fig.axes[1]
+    assert [t.get_text() for t in sd_ax.get_yticklabels()] == ['none', 'cp10k']
+    assert _grey_bands(sd_ax) == 1
+    import matplotlib.colors as mcolors
+    widest = max(p.get_width() for p in sd_ax.patches
+                 if mcolors.to_hex(p.get_facecolor()) != gr.NO_VARIABILITY_COLOR.lower())
+    assert sd_ax.get_xlim()[1] <= 1.2 * widest     # the grey rows do not widen the axis
+    assert gr.NO_VARIABILITY_LABEL in _figure_texts(fig)
     plt.close(fig)
+    fig = gr.plot_drift_and_sd(ints)               # no constant layer named: no grey row, no key
+    assert _grey_bands(fig.axes[1]) == 0
+    assert gr.NO_VARIABILITY_LABEL not in _figure_texts(fig)
+    plt.close(fig)
+    sentence = gr.no_variability_sentence(constant)
+    assert sentence.startswith('Grey rows (cp10k): ') and 'applicable' not in sentence
 
 
 def test_report_classes_of_a_summary_without_the_gate_columns():

@@ -481,6 +481,34 @@ COLOR_POSITIVE = '#0072B2'
 COLOR_NEGATIVE = '#D55E00'
 COLOR_RESIDUAL = '#CC79A7'
 INK = '#222222'
+# A layer that gives every cell the same library size is listed in the
+# per-layer plots as a grey row across the plot, without a bar.
+NO_VARIABILITY_COLOR = '#E3E3E3'
+NO_VARIABILITY_LABEL = 'no variability between FOVs'
+
+
+def no_variability_sentence(layers, quantity='delta BIC'):
+    """The sentence under a per-layer plot that explains its grey rows."""
+    return (f'Grey rows ({", ".join(layers)}): these layers give every cell '
+            f'the same total, so no library-size variability is left between '
+            f'FOVs and there is no {quantity} to show.')
+
+
+def _grey_rows(ax, positions):
+    """A grey band across the whole width of the axes at each row position.
+    The x data limits are kept as they were, so that the bands do not widen
+    the x axis."""
+    x_interval = ax.dataLim.intervalx.copy()
+    for y in positions:
+        ax.axhspan(y - 0.4, y + 0.4, color=NO_VARIABILITY_COLOR, linewidth=0,
+                   zorder=0)
+    ax.dataLim.intervalx = x_interval
+
+
+def _no_variability_handle():
+    from matplotlib.patches import Patch
+    return Patch(facecolor=NO_VARIABILITY_COLOR, edgecolor='none',
+                 label=NO_VARIABILITY_LABEL)
 
 
 # Columns of the batch-effect summary shown in section 1 of the report (the
@@ -553,46 +581,70 @@ def _library_size_layers(intercepts_df):
     return list(pd.unique(sel['layer']))
 
 
+def constant_layers(summary_df):
+    """Layers of a batch-effect summary that give every cell the same library
+    size (response class constant_sum), in the order of NORM_ORDER."""
+    if summary_df is None or summary_df.empty:
+        return []
+    df = layer_classes(summary_df)
+    found = list(pd.unique(df.loc[df['response_class'] == 'constant_sum', 'layer']))
+    rank = {name: i for i, name in enumerate(NORM_ORDER)}
+    return sorted(found, key=lambda l: rank.get(canonical_layer(l), len(rank)))
+
+
 def plot_delta_bic(summary_df):
     """
-    Delta BIC of the fitted layers, in two groups: the layers with a
-    library-size response and, apart, the Pearson-residual layers, which are
-    modelled on their per-cell mean residual. Constant-sum layers have no
-    fit and are listed under the plot by the caller. The markers are the
-    Benjamini-Hochberg q-values of the LRT over the fitted layers.
+    Delta BIC of every layer, in two groups: the layers with a library-size
+    response and, apart, the Pearson-residual layers, which are modelled on
+    their per-cell mean residual. The layers that give every cell the same
+    library size have no fit; they are rows of the library-size group, below
+    its bars, filled by a grey band. The markers are the Benjamini-Hochberg
+    q-values of the LRT over the fitted layers. A failed layer is named by the
+    caller under the plot.
     """
     if summary_df is None or summary_df.empty:
         return None
 
+    constant = constant_layers(summary_df)
     df = layer_classes(summary_df)
     df = df[df['fitted'] & df['delta_bic'].notna()]
     groups = [
         ('Layers with a library-size response',
-         df[df['response_class'] == 'library_size']),
+         df[df['response_class'] == 'library_size'], constant),
         (f'Pearson-residual layers ({RESIDUAL_GROUP_LABEL})',
-         df[df['response_class'] == 'pearson_residual']),
+         df[df['response_class'] == 'pearson_residual'], []),
     ]
-    groups = [(t, g.sort_values('delta_bic', ascending=True))
-              for t, g in groups if len(g)]
+    groups = [(t, g.sort_values('delta_bic', ascending=True), grey)
+              for t, g, grey in groups if len(g) or grey]
     if not groups:
         return None
 
-    heights = [0.42 * len(g) + 0.9 for _, g in groups]
+    heights = [0.42 * (len(g) + len(grey)) + 0.9 for _, g, grey in groups]
     fig, axes = plt.subplots(len(groups), 1, squeeze=False,
-                             figsize=(8, sum(heights) + 0.8),
+                             figsize=(8, sum(heights) + (1.2 if constant else 0.8)),
                              gridspec_kw={'height_ratios': heights})
-    for ax, (title, g) in zip(axes[:, 0], groups):
+    for ax, (title, g, grey) in zip(axes[:, 0], groups):
+        # grey rows at the bottom of the group, bars above them (largest on top)
+        grey_y = list(range(len(grey)))[::-1]
+        bar_y = np.arange(len(grey), len(grey) + len(g))
         values = g['delta_bic'].to_numpy(dtype=float)
         colors = [COLOR_POSITIVE if v > 0 else COLOR_NEGATIVE for v in values]
-        ax.barh(g['layer'], values, color=colors, edgecolor='black',
-                linewidth=0.5, height=0.6)
+        ax.barh(bar_y, values, color=colors, edgecolor='black',
+                linewidth=0.5, height=0.6, zorder=3)
+        _grey_rows(ax, grey_y)
+        ax.set_yticks(list(grey_y) + list(bar_y))
+        ax.set_yticklabels(list(grey) + list(g['layer']))
+        ax.set_ylim(-0.6, len(grey) + len(g) - 0.4)
         ax.axvline(0, color='black', linewidth=0.8)
         nonzero = np.abs(values[values != 0])
         if len(nonzero) and nonzero.max() / max(nonzero.min(), 1.0) > 100:
             ax.set_xscale('symlog', linthresh=10)
+        if not len(values):
+            ax.set_xlim(0, 1)
+            ax.set_xticks([])
         ax.set_title(title, fontsize=10, loc='left')
         ax.margins(x=0.12)
-        for k, (_, row) in enumerate(g.iterrows()):
+        for k, (_, row) in zip(bar_y, g.iterrows()):
             qval = row.get('lrt_qvalue', row.get('lrt_pvalue', np.nan))
             if not np.isfinite(qval):
                 marker = ''
@@ -612,7 +664,12 @@ def plot_delta_bic(summary_df):
     axes[-1, 0].set_xlabel('Delta BIC (positive = MELM preferred; both criteria '
                            'count the residual variance)')
     fig.suptitle('FOV Batch Effect: Model Comparison (LR vs MELM)', fontsize=11)
-    plt.tight_layout()
+    if constant:
+        fig.legend(handles=[_no_variability_handle()], loc='lower center',
+                   bbox_to_anchor=(0.5, 0.0), frameon=False, fontsize=9)
+        plt.tight_layout(rect=(0, 0.06, 1, 1))
+    else:
+        plt.tight_layout()
     return fig
 
 
@@ -629,13 +686,14 @@ def _by_fov_index(df):
     return df, np.arange(len(df), dtype=float)
 
 
-def plot_drift_and_sd(intercepts_df):
+def plot_drift_and_sd(intercepts_df, constant=()):
     """
     Side-by-side: (left) the FOV random intercepts u_j of the raw-counts layer
     against the FOV index with the regression of u_j on the index (slope, r,
     p, as the batch-effect summary reports them), the y axis labelled in
     relative bias, 100 (exp(u_j) - 1) percent; (right) SD of the random
-    intercepts of the layers with a library-size response.
+    intercepts of the layers with a library-size response, with a grey row for
+    each layer named in constant (same library size in every cell).
     """
     if intercepts_df is None or intercepts_df.empty:
         return None
@@ -678,9 +736,14 @@ def plot_drift_and_sd(intercepts_df):
 
     # ---- Right: SD of the random intercepts, library-size layers only ----
     _draw_sd_barplot(ax2, intercepts_df, 'Random Intercept Variability',
-                     highlight=target)
+                     highlight=target, constant=constant)
 
-    plt.tight_layout()
+    if len(constant):
+        fig.legend(handles=[_no_variability_handle()], loc='lower right',
+                   bbox_to_anchor=(1.0, 0.0), frameon=False, fontsize=9)
+        plt.tight_layout(rect=(0, 0.06, 1, 1))
+    else:
+        plt.tight_layout()
     return fig
 
 
@@ -799,11 +862,12 @@ def _draw_drift_scatter(ax, intercepts_df, drift_r, drift_p, drift_slope, title)
     ax.set_title(title, fontsize=10, fontweight='bold')
 
 
-def _draw_sd_barplot(ax, intercepts_df, title, highlight='none'):
+def _draw_sd_barplot(ax, intercepts_df, title, highlight='none', constant=()):
     """Horizontal barplot of the SD of the random intercepts of the layers
     with a library-size response. The Pearson-residual layers are left out
-    (their intercepts are in residual units) and the constant-sum layers have
-    none."""
+    (their intercepts are in residual units). The layers named in constant
+    give every cell the same library size and have no intercepts: they are
+    rows below the bars, filled by a grey band."""
     lib_layers = _library_size_layers(intercepts_df)
     sd_per_layer = (
         intercepts_df[intercepts_df['layer'].isin(lib_layers)]
@@ -819,19 +883,26 @@ def _draw_sd_barplot(ax, intercepts_df, title, highlight='none'):
         ax.set_title(title)
         return
 
+    constant = [l for l in constant if l not in set(sd_per_layer['layer'])]
+    bar_y = np.arange(len(sd_per_layer))
+    grey_y = np.arange(len(sd_per_layer), len(sd_per_layer) + len(constant))
     colors = [COLOR_NEGATIVE if l == highlight else COLOR_POSITIVE
               for l in sd_per_layer['layer']]
-    ax.barh(sd_per_layer['layer'], sd_per_layer['sd'],
-            color=colors, edgecolor='black', linewidth=0.5)
+    ax.barh(bar_y, sd_per_layer['sd'],
+            color=colors, edgecolor='black', linewidth=0.5, zorder=3)
+    _grey_rows(ax, grey_y)
+    ax.set_yticks(list(bar_y) + list(grey_y))
+    ax.set_yticklabels(list(sd_per_layer['layer']) + list(constant))
+    ax.set_ylim(len(bar_y) + len(grey_y) - 0.4, -0.6)
     ax.set_xlabel('SD of random intercepts (library-size layers)', fontsize=8)
     ax.set_title(title, fontsize=9, fontweight='bold')
-    ax.invert_yaxis()
     ax.tick_params(axis='y', labelsize=6)
 
 
 def plot_drift_comparison(drift_comp_df, drift_intercepts_df,
                           intercepts_per_norm_df,
-                          fov_centers_row=None, fov_centers_col=None):
+                          fov_centers_row=None, fov_centers_col=None,
+                          constant=()):
     """
     Two-row figure comparing row-primary and column-primary FOV orderings.
 
@@ -859,6 +930,9 @@ def plot_drift_comparison(drift_comp_df, drift_intercepts_df,
         FOV center coordinates for row-primary ordering.
     fov_centers_col : pd.DataFrame or None
         FOV center coordinates for col-primary ordering.
+    constant : sequence of str
+        Layers that give every cell the same library size; grey rows of the
+        SD barplot.
 
     Returns
     -------
@@ -903,7 +977,8 @@ def plot_drift_comparison(drift_comp_df, drift_intercepts_df,
         # Right: SD barplot for this direction
         if intercepts_per_norm_df is not None and not intercepts_per_norm_df.empty:
             _draw_sd_barplot(axes[i, 2], intercepts_per_norm_df,
-                             f'Intercept Variability\n({direction}-primary)')
+                             f'Intercept Variability\n({direction}-primary)',
+                             constant=constant)
         else:
             axes[i, 2].text(0.5, 0.5, 'No normalization data',
                             ha='center', va='center',
@@ -911,7 +986,12 @@ def plot_drift_comparison(drift_comp_df, drift_intercepts_df,
 
     fig.suptitle('FOV Signal Drift & Random Intercept Variability',
                  fontsize=12, fontweight='bold', y=1.01)
-    plt.tight_layout()
+    if len(constant):
+        fig.legend(handles=[_no_variability_handle()], loc='lower right',
+                   bbox_to_anchor=(1.0, 0.0), frameon=False, fontsize=9)
+        plt.tight_layout(rect=(0, 0.04, 1, 1))
+    else:
+        plt.tight_layout()
     return fig
 
 
@@ -2303,8 +2383,9 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
 
     # ---- figure: delta BIC of the library-size layers (top), FOV variance
     #      share of the Pearson-residual layers (bottom); two panels, never
-    #      two scales on one axis
-    panels = [g for g in (lib, resid) if g]
+    #      two scales on one axis. The layers with the same library size in
+    #      every cell are grey rows below the bars of the top panel.
+    panels = [g for g in (lib + constant, resid) if g]
     fig = None
     drew_ref = False
     if panels:
@@ -2313,7 +2394,7 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
                                  figsize=(8, sum(heights) + 1.3),
                                  gridspec_kw={'height_ratios': heights})
         k = 0
-        if lib:
+        if lib or constant:
             ax = axes[k, 0]
             k += 1
             y = np.arange(len(lib))
@@ -2321,7 +2402,9 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
                       else COLOR_POSITIVE if l in reducing else COLOR_NEGATIVE
                       for l in lib]
             ax.barh(y, [num(dbic, l) for l in lib], color=colors,
-                    edgecolor='black', linewidth=0.5, height=0.6)
+                    edgecolor='black', linewidth=0.5, height=0.6, zorder=2)
+            grey_y = np.arange(len(lib), len(lib) + len(constant))
+            _grey_rows(ax, grey_y)
             for i, layer in enumerate(lib):
                 rv = _ref_series(ref, 'delta_bic', layer=layer)
                 if len(rv):
@@ -2330,9 +2413,9 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
                     ax.scatter([np.median(rv)], [i], marker='|', s=160,
                                color='black', zorder=4)
                     drew_ref = True
-            ax.set_yticks(y)
-            ax.set_yticklabels(lib, fontsize=8)
-            ax.invert_yaxis()
+            ax.set_yticks(list(y) + list(grey_y))
+            ax.set_yticklabels(list(lib) + list(constant), fontsize=8)
+            ax.set_ylim(len(lib) + len(constant) - 0.4, -0.6)
             ax.axvline(0, color='black', linewidth=0.8)
             ax.set_xscale('symlog', linthresh=10)
             ax.set_xlabel('delta BIC (positive = FOV random intercept '
@@ -2380,6 +2463,8 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
                               label='lower than raw counts'),
                         Patch(facecolor=COLOR_NEGATIVE, edgecolor='black',
                               label='not lower than raw counts')]
+        if constant:
+            handles.append(_no_variability_handle())
         if resid:
             handles.append(Patch(facecolor=COLOR_RESIDUAL, edgecolor='black',
                                  label='FOV variance share'))
@@ -2431,8 +2516,7 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
             f'with that of the raw counts.</p>\n<ul>\n' + '\n'.join(items)
             + '\n</ul>\n')
     if constant:
-        html += (f'<p><b>{NOT_APPLICABLE_LABEL[0].upper()}{NOT_APPLICABLE_LABEL[1:]}:'
-                 f'</b> {listing(constant)}. {caveat}</p>\n')
+        html += f'<p>{no_variability_sentence(constant)} {caveat}</p>\n'
     if failed:
         html += (f'<p><b>Not fitted:</b> {listing(failed)} (the batch-effect '
                  f'model failed; the error is in fit_status of the batch-effect '
@@ -3253,6 +3337,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
     # layers only: a constant-sum or failed layer has no test and is not part
     # of the family.
     batch_classes = None
+    grey_layers = constant_layers(batch_summary)
     if batch_summary is not None:
         batch_classes = layer_classes(batch_summary)
         batch_summary['response_class'] = batch_classes['response_class']
@@ -3306,8 +3391,6 @@ def generate_html_report(results_dir, dataset_name, output_html,
         if fig:
             b64 = fig_to_base64(fig)
             section_html += f'<img src="data:image/png;base64,{b64}" />\n'
-        constant_layers = batch_summary.loc[
-            batch_classes['response_class'] == 'constant_sum', 'layer'].tolist()
         failed_layers = batch_summary.loc[
             batch_classes['fit_status'].map(_status_key) == 'failed', 'layer'].tolist()
         n_family = int((batch_classes['fitted']
@@ -3320,12 +3403,8 @@ def generate_html_report(results_dir, dataset_name, output_html,
             f'Benjamini-Hochberg q of the likelihood-ratio test across the '
             f'{n_family} fitted layers (*** below 0.001, ** below 0.01, * below '
             f'0.05, n.s. otherwise).</p>\n')
-        if constant_layers:
-            section_html += (
-                f'<p><b>{NOT_APPLICABLE_LABEL[0].upper()}{NOT_APPLICABLE_LABEL[1:]}:'
-                f'</b> {", ".join(constant_layers)}. Every cell has the same '
-                f'total in these layers, so the FOV models are not defined and '
-                f'no statistic is reported.</p>\n')
+        if grey_layers:
+            section_html += f'<p>{no_variability_sentence(grey_layers)}</p>\n'
         if failed_layers:
             section_html += (
                 f'<p style="color:#b42318"><b>Not fitted:</b> '
@@ -3343,6 +3422,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
             f'squared plus sigma squared.</p>\n')
 
     # 1c. Drift analysis
+    sd_sentence = no_variability_sentence(grey_layers, 'SD of random intercepts')
     drift_comp_file = find_batch_file("*drift_comparison*")
     drift_intercepts_file = find_batch_file("*drift_intercepts*")
     fov_centers_row_file = find_batch_file("*fov_centers_row*")
@@ -3356,7 +3436,8 @@ def generate_html_report(results_dir, dataset_name, output_html,
         centers_col = pd.read_csv(fov_centers_col_file) if fov_centers_col_file else None
 
         fig = plot_drift_comparison(drift_comp, drift_int, intercepts,
-                                    centers_row, centers_col)
+                                    centers_row, centers_col,
+                                    constant=grey_layers)
         if fig:
             b64 = fig_to_base64(fig)
             section_html += f'<h3>FOV Signal Drift & Random Intercept Variability</h3>\n'
@@ -3367,14 +3448,18 @@ def generate_html_report(results_dir, dataset_name, output_html,
                              'reveals a stronger drift (higher |r|) is more likely to '
                              'align with the actual scan direction.</p>\n')
             section_html += f'<img src="data:image/png;base64,{b64}" />\n'
+            if grey_layers:
+                section_html += f'<p>{sd_sentence}</p>\n'
     else:
         # Native FOV platform (CosMx): show standard drift + SD plot
         if intercepts is not None:
-            fig = plot_drift_and_sd(intercepts)
+            fig = plot_drift_and_sd(intercepts, constant=grey_layers)
             if fig:
                 b64 = fig_to_base64(fig)
                 section_html += f'<h3>FOV Signal Drift & Random Intercept Variability</h3>\n'
                 section_html += f'<img src="data:image/png;base64,{b64}" />\n'
+                if grey_layers:
+                    section_html += f'<p>{sd_sentence}</p>\n'
 
     sections.append(section_html)
 
