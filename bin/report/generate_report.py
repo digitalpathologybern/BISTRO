@@ -545,6 +545,27 @@ def summary_table_for_display(summary_df, columns=SUMMARY_TABLE_COLUMNS):
     return table
 
 
+# Class of the Summary Table of section 1 and width of its fit_status column
+# when that column shows a label of FIT_STATUS_DISPLAY. The label is about 40
+# ch wide at the table font size, so it stays on one line in a table whose
+# columns all get their minimum width; a longer status wraps at this width.
+SUMMARY_TABLE_CLASS = 'summary-table'
+STATUS_LABEL_WIDTH = '42ch'
+
+
+def summary_table_css(table):
+    """The CSS rule that sets the fit_status column of the Summary Table to
+    STATUS_LABEL_WIDTH, or '' when the column shows no label of
+    FIT_STATUS_DISPLAY. table: the output of summary_table_for_display."""
+    if 'fit_status' not in table.columns or \
+            not table['fit_status'].isin(list(FIT_STATUS_DISPLAY.values())).any():
+        return ''
+    k = list(table.columns).index('fit_status') + 1
+    return (f'table.{SUMMARY_TABLE_CLASS} th:nth-child({k}), '
+            f'table.{SUMMARY_TABLE_CLASS} td:nth-child({k}) '
+            f'{{ width: {STATUS_LABEL_WIDTH}; min-width: {STATUS_LABEL_WIDTH}; }}')
+
+
 def _code_to_name(code, codes):
     for name, c in codes.items():
         if code is not None and np.isfinite(code) and int(round(code)) == c:
@@ -3254,6 +3275,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
     """
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     sections = []
+    summary_css = ''
     out_dir = os.path.dirname(os.path.abspath(output_html))
     os.makedirs(out_dir, exist_ok=True)
 
@@ -3429,8 +3451,11 @@ def generate_html_report(results_dir, dataset_name, output_html,
                 f'below).</p>\n')
 
         section_html += '<h3>Summary Table</h3>\n'
-        section_html += summary_table_for_display(batch_summary).round(4).to_html(
-            index=False, classes='dataframe', border=0, na_rep='')
+        summary_shown = summary_table_for_display(batch_summary).round(4)
+        summary_css = summary_table_css(summary_shown)
+        section_html += summary_shown.to_html(
+            index=False, classes=['dataframe', SUMMARY_TABLE_CLASS], border=0,
+            na_rep='')
         section_html += (
             f'<p style="font-size:12px;color:#555">Selected columns of '
             f'{os.path.basename(batch_summary_file)}; the file holds every '
@@ -3670,6 +3695,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
         table.dataframe tr:nth-child(even) {{
             background-color: #f2f2f2;
         }}
+        {summary_css}
         .meta {{
             color: #888;
             font-size: 12px;

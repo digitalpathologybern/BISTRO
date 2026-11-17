@@ -874,6 +874,13 @@ def test_report_summary_table_prints_the_label_of_the_constant_layers(report_run
     assert stored['cp10k'] == gr.FIT_STATUS_CONSTANT
     html = table.round(4).to_html(index=False, border=0, na_rep='')
     assert gr.CONSTANT_LAYER_LABEL in html and 'applicable' not in html.lower()
+    # the fit_status column is wide enough for the label on one line
+    k = list(table.columns).index('fit_status') + 1
+    css = gr.summary_table_css(table)
+    assert f'td:nth-child({k})' in css and f'th:nth-child({k})' in css
+    assert f'width: {gr.STATUS_LABEL_WIDTH}' in css
+    assert 'applicable' not in css
+    assert gr.summary_table_css(table[table['fit_status'] != gr.CONSTANT_LAYER_LABEL]) == ''
     # the long metrics table keeps the numeric code
     metrics, _ = gr.collect_run_metrics(str(results_dir))
     code = metrics[(metrics['metric'] == 'fit_status') & (metrics['layer'] == 'cp10k')]
