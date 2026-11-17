@@ -30,7 +30,7 @@
     "method_cross_check": "The method list cp100, cp10k, cpm, and scran above 50000 cells (where its size factors are extrapolated in proportion to library size), is evaluated beside the data rule; a disagreement is logged and written to class_name_check, and the data rule decides.",
     "library_size": "The per-cell total varies between cells. Modelled on log(1 + row sum); banded against the raw-counts delta BIC.",
     "pearson_residual": "The row sum is a signed total of residuals, not a library size (scTransform, SpaNorm-pearson). Modelled on the per-cell mean residual, every residual bounded at plus or minus sqrt(n_cells / 30); reported by the LRT p, delta BIC and the FOV variance share (icc_reml) with its interval, never banded against the raw-counts delta BIC; no relative bias and no bias shift.",
-    "constant_sum": "Every cell has the same total by construction. No model is fitted; fit_status is not_applicable_constant_library_size and the layer is listed as not applicable.",
+    "constant_sum": "Every cell has the same total by construction. No model is fitted; fit_status is not_applicable_constant_library_size, and the report lists the layer as 'no variability between FOVs (constant library size)'.",
     "metric_codes": {
       "response_class": {
         "library_size": 0,

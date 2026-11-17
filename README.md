@@ -1026,7 +1026,9 @@ happened to it:
 
 `fit_status` is `fitted`, `fitted_not_converged`,
 `not_applicable_constant_library_size` or `failed: <ErrorType>: <message>`; a
-layer that fails keeps its row. The LRT of the FOV variance is referenced to the
+layer that fails keeps its row. The HTML report and the band column of
+`decision_summary.csv` print the constant-sum status as "no variability between
+FOVs (constant library size)". The LRT of the FOV variance is referenced to the
 boundary mixture ½χ²₀ + ½χ²₁ (`lrt_reference`; p = 1 when the statistic is
 zero), ΔBIC counts the residual variance in both models (ΔBIC = LRT statistic −
 log N), and the intervals come from a cluster bootstrap that resamples FOVs

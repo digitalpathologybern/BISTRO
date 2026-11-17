@@ -781,7 +781,9 @@ def test_report_block2_groups_the_layers_by_class(report_run):
     assert band['delta_bic[none]'] == 'raw counts (reference of the comparison)'
     assert band['icc_reml[scTransform]'] == 'not banded (per-cell mean residual)'
     assert band['delta_bic[scTransform]'] == 'not banded (per-cell mean residual)'
-    assert band['delta_bic[cp10k]'] == gr.NOT_APPLICABLE_LABEL
+    assert band['delta_bic[cp10k]'] == gr.CONSTANT_LAYER_LABEL == \
+        'no variability between FOVs (constant library size)'
+    assert not any('applicable' in str(r['band']).lower() for r in rows)
     assert band['delta_bic[areaNorm]'] == 'not fitted'
     assert 'per-cell mean residual' in html and 'Not fitted' in html
     assert len(fig.axes) == 2                      # two panels, never two scales on one axis
@@ -854,6 +856,28 @@ def test_report_section_plots_list_the_constant_layers_as_grey_rows(report_run):
     plt.close(fig)
     sentence = gr.no_variability_sentence(constant)
     assert sentence.startswith('Grey rows (cp10k): ') and 'applicable' not in sentence
+
+
+def test_report_summary_table_prints_the_label_of_the_constant_layers(report_run):
+    import generate_report as gr
+    results_dir, summary = report_run
+    stored = summary.set_index('layer')['fit_status'].copy()
+    table = gr.summary_table_for_display(summary)
+    assert list(table.columns) == [c for c in gr.SUMMARY_TABLE_COLUMNS
+                                   if c in summary.columns]
+    shown = table.set_index('layer')['fit_status']
+    assert shown['cp10k'] == gr.CONSTANT_LAYER_LABEL
+    assert shown['none'] == 'fitted'
+    assert shown['areaNorm'].startswith('failed: AssertionError:')
+    # the summary keeps the status code that the aggregation reads
+    assert summary.set_index('layer')['fit_status'].equals(stored)
+    assert stored['cp10k'] == gr.FIT_STATUS_CONSTANT
+    html = table.round(4).to_html(index=False, border=0, na_rep='')
+    assert gr.CONSTANT_LAYER_LABEL in html and 'applicable' not in html.lower()
+    # the long metrics table keeps the numeric code
+    metrics, _ = gr.collect_run_metrics(str(results_dir))
+    code = metrics[(metrics['metric'] == 'fit_status') & (metrics['layer'] == 'cp10k')]
+    assert float(code['value'].iloc[0]) == gr.FIT_STATUS_CODES[gr.FIT_STATUS_CONSTANT]
 
 
 def test_report_classes_of_a_summary_without_the_gate_columns():

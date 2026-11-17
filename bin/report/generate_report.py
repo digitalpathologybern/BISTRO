@@ -474,7 +474,7 @@ RESPONSE_CLASS_CODES = {'library_size': 0, 'pearson_residual': 1,
 FIT_STATUS_CODES = {'fitted': 0, 'fitted_not_converged': 1,
                     'not_applicable_constant_library_size': 2, 'failed': 3}
 FITTED_STATUSES = ('fitted', 'fitted_not_converged')
-NOT_APPLICABLE_LABEL = 'not applicable: constant library size by construction'
+FIT_STATUS_CONSTANT = 'not_applicable_constant_library_size'
 RESIDUAL_GROUP_LABEL = 'per-cell mean residual'
 # Bars: blue and vermillion of the Okabe-Ito palette (colour-vision safe).
 COLOR_POSITIVE = '#0072B2'
@@ -485,6 +485,11 @@ INK = '#222222'
 # per-layer plots as a grey row across the plot, without a bar.
 NO_VARIABILITY_COLOR = '#E3E3E3'
 NO_VARIABILITY_LABEL = 'no variability between FOVs'
+# The same layers in the band column of the decision summary and in the
+# fit_status column of the Summary Table of section 1. The batch-effect
+# tables keep the status code FIT_STATUS_CONSTANT.
+CONSTANT_LAYER_LABEL = f'{NO_VARIABILITY_LABEL} (constant library size)'
+FIT_STATUS_DISPLAY = {FIT_STATUS_CONSTANT: CONSTANT_LAYER_LABEL}
 
 
 def no_variability_sentence(layers, quantity='delta BIC'):
@@ -529,6 +534,17 @@ def _status_key(fit_status):
     return 'failed' if s.startswith('failed') else s
 
 
+def summary_table_for_display(summary_df, columns=SUMMARY_TABLE_COLUMNS):
+    """The columns of a batch-effect summary shown in the Summary Table of
+    section 1, with each fit_status code in FIT_STATUS_DISPLAY replaced by
+    its label. The summary itself is not changed."""
+    shown = [c for c in columns if c in summary_df.columns]
+    table = summary_df[shown].copy()
+    if 'fit_status' in table.columns:
+        table['fit_status'] = table['fit_status'].replace(FIT_STATUS_DISPLAY)
+    return table
+
+
 def _code_to_name(code, codes):
     for name, c in codes.items():
         if code is not None and np.isfinite(code) and int(round(code)) == c:
@@ -562,7 +578,7 @@ def layer_classes(summary_df):
         has = df['delta_bic'].notna() if 'delta_bic' in df.columns else False
         df['fit_status'] = np.where(has, 'fitted', 'failed')
         df.loc[df['response_class'] == 'constant_sum', 'fit_status'] = \
-            'not_applicable_constant_library_size'
+            FIT_STATUS_CONSTANT
     df['response_class'] = df['response_class'].fillna('').astype(str)
     df['fit_status'] = df['fit_status'].fillna('').astype(str)
     df['fitted'] = df['fit_status'].isin(FITTED_STATUSES)
@@ -2302,7 +2318,8 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
                         per-cell mean residual with its interval, against the
                         benchmark's share for the same layer. Never banded
                         against the raw-counts delta BIC.
-      constant_sum      not applicable: constant library size by construction.
+      constant_sum      every cell has the same library size, so no model is
+                        fitted; banded as CONSTANT_LAYER_LABEL.
     """
     block = BLOCK_NAMES[1]
     info = inputs.get('batch_effect', {'found': False, 'reason': 'no input'})
@@ -2373,7 +2390,7 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
                          resid_band, resid_note, version))
     for layer in constant:
         rows.append(_row(block, f'delta_bic[{layer}]', np.nan, [],
-                         NOT_APPLICABLE_LABEL, caveat, version))
+                         CONSTANT_LAYER_LABEL, caveat, version))
     for layer in failed:
         rows.append(_row(block, f'delta_bic[{layer}]', np.nan, [],
                          'not fitted',
@@ -3412,8 +3429,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
                 f'below).</p>\n')
 
         section_html += '<h3>Summary Table</h3>\n'
-        shown = [c for c in SUMMARY_TABLE_COLUMNS if c in batch_summary.columns]
-        section_html += batch_summary[shown].round(4).to_html(
+        section_html += summary_table_for_display(batch_summary).round(4).to_html(
             index=False, classes='dataframe', border=0, na_rep='')
         section_html += (
             f'<p style="font-size:12px;color:#555">Selected columns of '
