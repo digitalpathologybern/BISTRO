@@ -12,9 +12,6 @@ average_expression_by_celltype <- function(seurat_object, prefix) {
   seu.aggregated <- AggregateExpression(seurat_object, return.seurat = TRUE, group.by = "CellType")
   # The 'data' layer is log1p(CP10k) of the summed counts; InSituType needs the linear scale
   avg_expr_df <- expm1(as.matrix(GetAssayData(seu.aggregated, assay='RNA', layer='data')))
-  
-  # Convert to data.frame and set the gene names as rownames
-  # avg_expr_df <- as.data.frame(avg_expr)
 
   # Add prefix to the column names to indicate dataset source
   colnames(avg_expr_df) <- paste0(prefix, colnames(avg_expr_df))
@@ -30,8 +27,8 @@ clean_gene_names <- function(names_vec) {
 check_reference_scale <- function(ref, label = "reference", min_genes = 8000) {
   # InSituType requires linear-scale reference profiles; a log transform compresses their
   # dynamic range. Both statistics are scale-free (unchanged by any multiplier or log base) and
-  # use only the nonzero values of each column. Calibrated on whole-transcriptome references
-  # (2026-10-09): log-scale ones gave a median skewness of 1.3 to 7.4 and a median max/q99 of
+  # use only the nonzero values of each column. Calibrated on whole-transcriptome references:
+  # log-scale ones gave a median skewness of 1.3 to 7.4 and a median max/q99 of
   # 1.6 to 3.9; linear ones 16.5 to 110 and 12.0 to 102. Below min_genes expressed genes the
   # thresholds are not reliable (linear 1k-panel profiles and the demo reference fall below
   # them), so a log-looking result there only warns.
@@ -69,8 +66,9 @@ check_reference_scale <- function(ref, label = "reference", min_genes = 8000) {
 }
 
 parse_arguments <- function(args) {
-  # Positional arguments as before (reference, counts, metadata, HVG table, output folder,
-  # normalization matrices); the options below may appear anywhere among them.
+  # Positional arguments: reference, counts, metadata,
+  # HVG (highly variable gene) table, output folder, normalization matrices.
+  # The options below may appear anywhere among them.
   opt <- list(negative_features = NULL, control_features = NULL, dataset = NULL,
               allow_no_background = FALSE, positional = character(0))
   i <- 1
@@ -187,14 +185,12 @@ if (grepl("\\.rds$", reference_dataset_path, ignore.case = TRUE)) {
 rownames(ref.avg) <- clean_gene_names(rownames(ref.avg))
 ref_scale <- check_reference_scale(ref.avg, label = basename(reference_dataset_path))
 
-# Read data to be annotated
-# count.expr <- t(read.csv(count_matrix_path, row.names = 1))
+# Read data to be annotated (cells x genes)
 dt <- fread(count_matrix_path)
 cellnames <- dt[[1]]
 dt[[1]] <- NULL
 count.expr <- Matrix(as.matrix(dt), sparse = TRUE)
 rownames(count.expr) <- as.character(cellnames)
-# count.expr <- t(count.expr)  # Transpose to genes x cells
 rm(dt); gc()
 
 meta <- fread(metadata_matrix_path)
@@ -205,7 +201,6 @@ rownames(norm.meta) <- as.character(cellnames_meta)
 rm(meta); gc()
 
 colnames(count.expr) <- clean_gene_names(colnames(count.expr))
-# norm.meta <- read.csv(metadata_matrix_path, row.names = 1)
 
 # InSituType matches the negative-control means to the rows of the count matrix by position,
 # so the metadata is put in the order of the count matrix, by cell id.
@@ -236,8 +231,6 @@ rownames(hvg_df) <- clean_gene_names(rownames(hvg_df))
 
 top_ <- strsplit(hvg_csv_path, split = "/")[[1]][length(strsplit(hvg_csv_path, split = "/")[[1]])]
 top_ <- strsplit(top_, split = "_")[[1]][2]
-
-# unique_cell_types <- c()
 
 # The panel and the reference must share genes at all; otherwise the gene names do not
 # match (see clean_gene_names) and no fraction could be annotated.
@@ -272,13 +265,10 @@ for (norm_matrix_path in norm_matrices_path) {
 
   method <- gsub("-", ".", method)
 
-  # Prepare CosMx for the annotation
-  # Count matrix
-  # count.expr.t <- t(count.expr)
-
+  # HVGs of this normalization at this fraction
   hvg_list <- rownames(hvg_df[as.logical(hvg_df[,method]), ])
   
-  # Verify intersection to prevent crashes
+  # Those present in the counts and in the reference profiles
   common_genes <- intersect(hvg_list, colnames(count.expr))
   common_genes <- intersect(common_genes, rownames(ref.avg))
 
@@ -300,32 +290,6 @@ for (norm_matrix_path in norm_matrices_path) {
     next
   }
 
-  # If special characters in gene names of count.expr, replace them with "."
-  # if (any(grepl("\\.", colnames(count.expr)))) {
-  # if (any(grepl("-", colnames(count.expr)))) {
-  #   colnames(count.expr) <- gsub("-", ".", colnames(count.expr))
-  # } else if (any(grepl('_', colnames(count.expr)))) {
-  #   colnames(count.expr) <- gsub("_", ".", colnames(count.expr))
-  # } else if (any(grepl(" ", colnames(count.expr)))) {
-  #   colnames(count.expr) <- gsub(" ", ".", colnames(count.expr))
-  # } else if (any(grepl(":", colnames(count.expr)))) {
-  #   colnames(count.expr) <- gsub(":", ".", colnames(count.expr))
-  # } else if (any(grepl("/", colnames(count.expr)))) {
-  #   colnames(count.expr) <- gsub("/", ".", colnames(count.expr))
-  # }
-
-  # if (any(grepl("-", hvg_list))) {
-  #   hvg_list <- gsub("-", ".", hvg_list)
-  # } else if (any(grepl('_', hvg_list))) {
-  #   hvg_list <- gsub("_", ".", hvg_list)
-  # } else if (any(grepl(" ", hvg_list))) {
-  #   hvg_list <- gsub(" ", ".", hvg_list)
-  # } else if (any(grepl(":", hvg_list))) {
-  #   hvg_list <- gsub(":", ".", hvg_list)
-  # } else if (any(grepl("/", hvg_list))) {
-  #   hvg_list <- gsub("/", ".", hvg_list)
-  #  }
-  
   print(hvg_list)
   print(colnames(count.expr))
   print(common_genes)
@@ -348,14 +312,12 @@ for (norm_matrix_path in norm_matrices_path) {
   inputs_log[[length(inputs_log) + 1]] <- log_inputs(method, "annotated", length(hvg_list),
                                                      length(common_genes), slope)
 
-  # Annotate the CosMx dataset
+  # Cell-type label of every cell
   annotation <- data.frame(sup$clust)
 
   write.table(annotation, 
               paste0(output_csv_path, '/', top_, '_HVG_', method, '_annotation.csv'), 
               sep = ',', row.names = T, col.names = NA, quote = F)
-
-  # unique_cell_types <- unique(c(unique_cell_types, unique(sup$clust)))
 }
 
 if (length(inputs_log) > 0) {
@@ -363,17 +325,3 @@ if (length(inputs_log) > 0) {
               paste0(output_csv_path, '/', top_, '_HVG_insitutype_inputs.tsv'),
               sep = '\t', row.names = FALSE, quote = FALSE)
 }
-
-# unique_cell_types <- unique(unique_cell_types)
-# color_list <- read.csv('/storage/homefs/jc23k573/~/cosmx-tma-data/code/cosmx-metastasis-tma/color_list.csv', sep = "\t", stringsAsFactors = FALSE, header = FALSE)
-# integers <- seq(from=1, to=length(color_list[,1]), by=1)
-# random_colors <- sample(integers, length(unique_cell_types))
-# # random_colors <- sample(color_list[,1], length(unique_cell_types))
-
-# color_palette <- data.frame(
-#   cell_type = unique_cell_types,
-#   color = random_colors
-# )
-
-# # Save the color palette to a CSV file
-# write.csv(color_palette, 'color_palette.csv', row.names = FALSE)

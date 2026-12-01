@@ -31,20 +31,19 @@ def hvg_upset_plot(hvg_cat, top_percentage, output_plot, output_csv):
                 # Set index to the gene names
                 hvg_indicator = pd.DataFrame(index=df.index)
 
-                # Add a column normMethod to the dataframe and set to True the first 10% genes
+                # Add a column normMethod to the dataframe and set to True the genes in the top fraction
                 hvg_indicator[normMethod] = False
                 hvg_indicator.loc[df.index[:int(ngenes*fraction)], normMethod] = True
 
             else:
                 hvg_indicator[normMethod] = False
                 
-                # Set to True in hvg_indicator, the genes that are in the top 10% of the dispersion values in the df taking into account that the order may be different
-                # for gene in df.index[:int(ngenes*0.1)]:
+                # Set to True the genes in the top fraction of this method; the rows are matched by gene name
                 hvg_indicator.loc[df.index[:int(ngenes*fraction)], normMethod] = True
 
         # Create a figure and plot the upset plot
         fig, ax = plt.subplots()
-        # Remoev the axis from figure
+        # Remove the axis from the figure
         ax.axis('off')
         upsetplot.UpSet(upsetplot.from_indicators(methods, data=hvg_indicator), show_counts=True).plot(fig=fig)
         plt.savefig(output_plot  +'/top_'+str(fraction)+'_hvg_upset_plot.png')

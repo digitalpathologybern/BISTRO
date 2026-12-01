@@ -9,16 +9,14 @@ library(ggplot2)
 library(RColorBrewer)
 library(scatterpie)
 
-# Python is needed for leidenalg library
-# To make this work, I had to modify the file: /storage/homefs/jc23k573/.local/easybuild/software/R/4.4.1-gfbf-2023b/lib64/R/etc/Renviron
-# module load libxml2
-# module load GLPK/5.0-GCCcore-10.3.0
-# module load ImageMagick
+# System libraries needed at load time: libxml2, GLPK, ImageMagick.
 
-# Save pca, umap, tsne coordinates + clustering trees + clustering results
+# Writes the PCA and UMAP coordinates of each normalization (and the t-SNE
+# coordinates when run_tsne is TRUE) and an elbow plot.
+
 # Function to create pie charts for each cluster
 add_pie_charts <- function(plot, proportions, cell_type_colors) {
-    # Scale proportions$size to c(4, 15)
+    # Scale proportions$size to c(0.3, 0.6)
     proportions$size <- scales::rescale(proportions$size, to = c(0.3, 0.6))
     plot <- plot + 
         geom_scatterpie(aes(x, y, r=size),
@@ -43,7 +41,6 @@ hvg_csv_path <- args[3]
 output_csv_path <- args[4]
 output_plot_path <- args[5]
 use_global <- args[6]
-# norm_matrices_path <- args[6:length(args)]
 
 # All remaining arguments are the normalized matrices or annotations
 remaining_paths <- args[7:length(args)]

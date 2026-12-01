@@ -9,15 +9,12 @@ library(ggplot2)
 library(RColorBrewer)
 library(scatterpie)
 
-# Python is needed for leidenalg library
-# To make this work, I had to modify the file: /storage/homefs/jc23k573/.local/easybuild/software/R/4.4.1-gfbf-2023b/lib64/R/etc/Renviron
-# module load libxml2
-# module load GLPK/5.0-GCCcore-10.3.0
-# module load ImageMagick
+# The Leiden clustering of Seurat calls the Python library leidenalg.
+# System libraries needed at load time: libxml2, GLPK, ImageMagick.
 
 # Function to create pie charts for each cluster
 add_pie_charts <- function(plot, proportions, cell_type_colors) {
-    # Scale proportions$size to c(4, 15)
+    # Scale proportions$size to c(0.3, 0.6)
     proportions$size <- scales::rescale(proportions$size, to = c(0.3, 0.6))
     plot <- plot + 
         geom_scatterpie(aes(x, y, r=size),
@@ -42,7 +39,6 @@ hvg_csv_path <- args[3]
 output_csv_path <- args[4]
 output_plot_path <- args[5]
 use_global <- args[6]
-# norm_matrices_path <- args[6:length(args)]
 
 # All remaining arguments are the normalized matrices or annotations
 remaining_paths <- args[7:length(args)]
@@ -135,10 +131,10 @@ for (norm_matrix_path in norm_matrices_path) {
 
     glou <- clustree(seu, 'louvain_', node_size_range = c(6, 20))
 
-    # # Extract node positions (x, y) from the clustree plot
+    # Extract node positions (x, y) from the clustree plot
     node_positions <- glou$data[, c("x", "y", "louvain_", "cluster", "node", "size")] %>%
         rename(resolution = louvain_) %>%
-        # Add louvain_ to the cluster name to avoid conflicts with other clustering methods
+        # Prefix the resolution with louvain_, as in the long table of proportions
         mutate(resolution = paste0("louvain_", resolution))
 
     # Reshape the data from long to wide format
@@ -170,10 +166,10 @@ for (norm_matrix_path in norm_matrices_path) {
 
     glei <- clustree(seu, 'leiden_')
 
-    # # Extract node positions (x, y) from the clustree plot
+    # Extract node positions (x, y) from the clustree plot
     node_positions <- glei$data[, c("x", "y", "leiden_", "cluster", "node", "size")] %>%
         rename(resolution = leiden_) %>%
-        # Add louvain_ to the cluster name to avoid conflicts with other clustering methods
+        # Prefix the resolution with leiden_, as in the long table of proportions
         mutate(resolution = paste0("leiden_", resolution))
 
     # Reshape the data from long to wide format

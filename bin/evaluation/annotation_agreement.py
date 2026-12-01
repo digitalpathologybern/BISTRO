@@ -6,7 +6,7 @@ BISTRO Annotation Agreement
 Computes pairwise Adjusted Rand Index (ARI) between cell type annotations
 produced by InSituType under different normalization methods.
 
-Implements the analysis described in Section 2.4 (Figure 4D) of the
+Implements the annotation agreement between normalization methods of the
 BISTRO manuscript.
 
 Outputs
@@ -35,7 +35,8 @@ from sklearn.metrics import adjusted_rand_score
 
 def load_annotations(annotation_dir, hvg_threshold):
     """
-    Load all InSituType annotation CSVs for a given HVG threshold.
+    Load all InSituType annotation CSVs for a given
+    HVG (highly variable gene) threshold.
 
     Expects filenames matching the pattern:
         top_{threshold}_HVG_{method}_annotation.csv

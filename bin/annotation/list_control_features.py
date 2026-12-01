@@ -1,6 +1,6 @@
 """List the control features of a SpatialData store's raw table.
 
-The filtered table BISTRO works on no longer holds the control features; their
+The filtered table BISTRO works on does not hold the control features; their
 per-cell total is carried in obs (total_counts_Negative). InSituType needs the
 per-cell MEAN negative-control count, so run_insitutype.R divides that total by
 the number of negative-control features of the panel. This script reads that

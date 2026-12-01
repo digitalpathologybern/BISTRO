@@ -1,6 +1,7 @@
 """Tests of bin/evaluation/niche_identification.py.
 
-In process, on synthetic data, without network access.
+In process, on synthetic data, without network access. FOV stands for field
+of view.
 """
 import json
 import os

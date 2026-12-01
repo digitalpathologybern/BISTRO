@@ -3,19 +3,22 @@
 BISTRO demo dataset generator
 =============================
 
-Builds a small, fully simulated iST dataset that exercises every stage of the
-BISTRO pipeline on a laptop in minutes, and doubles as the *executable
-specification* of the ``filtered.zarr`` input schema documented in the README.
+Builds a small, fully simulated imaging-based spatial transcriptomics (iST)
+dataset that takes the BISTRO pipeline through its stages on a laptop in
+minutes (the demo configuration leaves out the pathway analysis), and doubles
+as the *executable specification* of the ``filtered.zarr`` input schema
+documented in the README.
 
 The simulation plants a known ground truth so the demo verifies correctness,
 not merely that the code runs:
 
-  * a per-FOV library-size offset with known variance  -> the FOV batch effect
-    that ``bin/evaluation/batch_effect.py`` estimates as tau^2 (Equation 2)
+  * a library-size offset per field of view (FOV), with known variance
+    -> the FOV batch effect that ``bin/evaluation/batch_effect.py`` estimates
+    as tau^2 (the variance of the FOV random intercept of the mixed model)
   * a systematic decline in that offset across the FOV acquisition order
     -> the acquisition drift reported as ``drift_slope`` / ``drift_pearson_r``
-  * a designated set of cell-type marker genes -> the genes HVG selection
-    should preferentially recover
+  * a designated set of cell-type marker genes -> the genes that the
+    selection of highly variable genes (HVG) should preferentially recover
   * five cell types with distinct expression profiles, also written out as the
     InSituType reference -> annotation should recover the true labels
   * a per-cell intensity column that carries a share of the per-FOV offset and
@@ -27,8 +30,8 @@ The realised values of all of these are written to ``ground_truth.json`` so a
 demo run can be checked against them.
 
 Counts follow a negative-binomial model, matching the mean-variance
-relationship (Var = mu + mu^2 / theta) that the transformation analysis in
-Section 2.3 is designed to characterise.
+relationship (Var = mu + mu^2 / theta) that the transformation analysis is
+designed to characterise.
 
 Outputs (into --output_dir)
 ---------------------------
@@ -86,8 +89,8 @@ THETA = 10.0
 # one: its spread across 16 FOVs is 0.035 * sd(0..15) = 0.161, against a noise
 # SD of 0.150, giving an expected correlation of about -0.73 between the FOV
 # offset and the acquisition index. A weaker drift makes the demonstration
-# hostage to the draw -- at -0.018 the seed-42 draw came out at r = -0.16,
-# in the bottom 4% of draws, and the drift analysis had almost nothing to
+# hostage to the draw: with -0.018 the seed-42 draw has r = -0.16, in the
+# bottom 4% of draws, which leaves the drift analysis almost nothing to
 # find. Over 16 FOVs this is a ~41% decline in signal from first tile to last,
 # which is strong but within what a poor acquisition run really shows.
 DRIFT_SLOPE = -0.035
@@ -190,8 +193,9 @@ def assign_cells(rng, n_cells, grid, fov_size_um):
 
     FOVs are numbered in row-major (raster) order, matching the acquisition
     order that the drift analysis regresses against. Tissue regions are laid
-    out as horizontal bands so that they are spatially contiguous, which is
-    what the spatial-coherence phase of the HVG benchmark measures.
+    out as concentric rings about the slide centre, so that they are spatially
+    contiguous, which is what the spatial-coherence phase of the HVG benchmark
+    measures.
 
     Returns
     -------
@@ -220,8 +224,8 @@ def assign_cells(rng, n_cells, grid, fov_size_um):
     # Rings rather than bands, deliberately. The batch-effect model is
     # `log_LS ~ C(tissue_annotations) + (1|FOV)`, and the drift analysis
     # regresses the per-FOV random intercepts on the FOV index. Horizontal
-    # bands would be almost collinear with a row-major FOV index (measured at
-    # r = -0.84), so the tissue fixed effect would absorb the injected
+    # bands would be almost collinear with a row-major FOV index (|r| = 0.84
+    # on this grid), so the tissue fixed effect would absorb the injected
     # acquisition drift and leave nothing for the drift analysis to find.
     # Radial distance is symmetric about the middle rows, so it is nearly
     # uncorrelated with acquisition order while staying spatially contiguous,
@@ -317,7 +321,7 @@ def simulate_counts(rng, cells, beta, gamma, n_fovs):
         y_ig    ~ NB(mean = mu_ig, dispersion = THETA)
 
     ``u_f`` is the quantity the mixed-effects model recovers as its per-FOV
-    random intercept; its variance is the tau^2 of Equation 2.
+    random intercept; its variance is the tau^2 of that model.
 
     Returns
     -------

@@ -105,9 +105,10 @@ def plot_cell_overview(overview_df):
 
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    # s=0.3 with alpha=0.5 is close to invisible once a slide is subsampled to
-    # 50k cells spread over centimetres of tissue, which is the usual case for
-    # a TMA where each core holds only a few hundred plotted cells.
+    # Markers of size 1.5 at alpha 0.85: smaller and more transparent ones are
+    # close to invisible once a slide is subsampled to 50k cells spread over
+    # centimetres of tissue, the usual case for a tissue microarray (TMA),
+    # where each core holds only a few hundred plotted cells.
     for tissue in tissues:
         sub = overview_df[overview_df['tissue'] == tissue]
         ax.scatter(sub['x'], sub['y'], s=1.5, alpha=0.85, linewidths=0,
@@ -129,19 +130,19 @@ def plot_cell_overview(overview_df):
 # ============================================================================
 # Section 0b: Pipeline diagnostics
 # ----------------------------------------------------------------------------
-# These panels exist to make specific, previously-silent failures visible.
-# Each one is aimed at a failure mode that reached production undetected:
+# Checks of the inputs of a run, each with what it shows:
 #
-#   * annotation coverage        a coordinate-space or merge-key mismatch
-#                                leaves cells unannotated while the pipeline
-#                                still completes and reports numbers
-#   * annotation coherence       a merge key that matches the WRONG cells
-#                                produces full coverage but scrambled labels,
-#                                which coverage alone cannot detect
-#   * polygon overlay            polygons in the wrong units sit off to one
-#                                side of the cells instead of on top of them
-#   * FOV map                    verifies FOV assignment, native or rasterized
-#   * per-FOV library size       shows acquisition drift directly
+#   * annotation coverage        the share of cells with a tissue label; a
+#                                coordinate-space or merge-key mismatch leaves
+#                                cells unannotated while the run completes
+#   * annotation coherence       whether neighbouring cells share their label;
+#                                labels merged onto the wrong cells give full
+#                                coverage but scattered labels
+#   * polygon overlay            the annotation polygons over the cells;
+#                                polygons in other units lie beside them
+#   * FOV map                    the FOV (field of view) assignment, native
+#                                or rasterized
+#   * per-FOV library size       the acquisition drift, in space
 # ============================================================================
 
 def _annotation_coherence(df, k=15, max_cells=20000, seed=0):
@@ -579,11 +580,10 @@ def layer_classes(summary_df):
     every row and a boolean column 'fitted' (fit_status fitted or
     fitted_not_converged).
 
-    A summary written before the class gate existed has neither column. Its
-    classes are then derived from the flags it does carry
-    (response_is_library_size False: pearson_residual; response_degenerate
-    True: constant_sum; otherwise library_size) and a row counts as fitted
-    when it has a delta BIC.
+    For a summary without these two columns, the classes are derived from
+    the flags it carries (response_is_library_size False: pearson_residual;
+    response_degenerate True: constant_sum; otherwise library_size) and a row
+    counts as fitted when it has a delta BIC.
     """
     df = summary_df.copy()
     if 'response_class' not in df.columns:
@@ -608,8 +608,8 @@ def layer_classes(summary_df):
 
 def _library_size_layers(intercepts_df):
     """Layers of an intercepts table whose response is a library size: from
-    its response_class column, or, for a table written before that column
-    existed, the layers that carry a relative bias."""
+    its response_class column, or, for a table without that column, the
+    layers that carry a relative bias."""
     if 'response_class' in intercepts_df.columns:
         sel = intercepts_df[intercepts_df['response_class'] == 'library_size']
     else:
@@ -1104,12 +1104,12 @@ def plot_pc1_heatmap(corr_df):
 
 
 # ============================================================================
-# Section 3: HVG Benchmark figures
+# Section 3: HVG (highly variable gene) Benchmark figures
 # ============================================================================
 
 def plot_hvg_vs_random(hvg_df):
     """
-    HVG vs random gene set comparison (Figure 4C style).
+    HVG vs random gene set comparison.
 
     For each normalization method (rows) and HVG fraction (columns),
     shows a violin of the random gene set ARI values with the HVG ARI
@@ -1594,8 +1594,8 @@ def _bias_shift_pct(n_fov, slope):
     and the first FOV, with the slope of the FOV random intercept u_j on the
     FOV index. The batch-effect stage writes it as bias_shift_pct and the
     decision summary reads that column; this function is the fallback for a
-    summary written before the column existed, whose drift_slope is the slope
-    of the relative bias."""
+    summary without the column, whose drift_slope is the slope of the
+    relative bias."""
     if n_fov is None or slope is None or not np.isfinite(slope) \
             or not np.isfinite(n_fov):
         return np.nan
@@ -1736,8 +1736,8 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
             if fov_signals is not False:
                 inputs['batch_effect']['signals_path'] = _find_input(
                     results_dir, 'batch_effect', '*_signal_drift_summary.csv')
-            # FOVs in the model: from the row. A summary written before the
-            # stage recorded n_fov falls back on the intercepts table.
+            # FOVs in the model: from the row. A summary without n_fov falls
+            # back on the intercepts table.
             n_fov = raw.get('n_fov')
             if n_fov is None or not np.isfinite(n_fov):
                 n_fov = None
@@ -2858,7 +2858,7 @@ def _block_hvg(metrics, inputs, ref, version, bands):
             label='this dataset (median over layers; dots: layers)')
     ax.axhline(0, color='black', linewidth=0.7)
     ax.axvspan(lo * 100, hi * 100, color='#27ae60', alpha=0.08,
-               label=f'advised range {lo:.0%} to {hi:.0%} (Supp. Table 2)')
+               label=f'advised range {lo:.0%} to {hi:.0%} (Supplementary Table 1)')
     ax.set_xticks(x)
     ax.set_xticklabels([f'{f:.0%}' for f in fracs])
     ax.set_xlabel('HVG fraction')
@@ -3518,7 +3518,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
     else:
         section_status[SECTION_NAMES[1]] = 'computed'
 
-    # Only binned_cv heatmap (removed slope, spearman, lowess_r2)
+    # Heatmap of the binned CV
     if trans_summary is not None:
         fig = plot_transformation_heatmap(trans_summary, metric='binned_cv')
         if fig:
@@ -3561,7 +3561,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
 
     if hvg_combined is not None and not hvg_combined.empty:
         section_status[SECTION_NAMES[2]] = 'computed'
-        # HVG vs random gene set comparison (Figure 4C style)
+        # HVG vs random gene set comparison
         fig = plot_hvg_vs_random(hvg_combined)
         if fig:
             b64 = fig_to_base64(fig)

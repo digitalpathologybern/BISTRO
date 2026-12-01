@@ -45,10 +45,8 @@ print(paste("Size factors saved to:", sf_path))
 cpm <- sweep(counts, 2, lib_sizes, FUN = "/") * as.numeric(total_count)
 rm(counts); gc()
 
-# 4️⃣ Save results in sparse MatrixMarket format (fast & compact)
+# 4️⃣ Save the normalized counts as CSV (cells x genes)
 filename <- sub("\\.csv$", "", basename(count_matrix_path))
-# out_path <- file.path(output_csv_path, paste0(filename, "_cp", letter, ".mtx"))
-# Matrix::writeMM(cpm, out_path)
 cpm_dense <- as.matrix(cpm)
 fwrite(as.data.table(t(cpm_dense), keep.rownames = TRUE),
         file.path(output_csv_path, paste0(filename, "_cp", letter, ".csv")))

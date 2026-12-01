@@ -66,14 +66,7 @@ def find_highly_variable_genes(norm_count_csv, output_plot, output_csv, is_scTra
 
         adata = sc.pp.highly_variable_genes(adata, flavor = 'seurat', inplace = False) # Expect log1p transformed data, so for consistency we have to do it
 
-        # Plot and save
-        # sc.pl.highly_variable_genes(adata, show = False, log = True)
-        # plt.savefig(output_plot + '/' + filename + '_hvg_logscale.png')
-        # sc.pl.highly_variable_genes(adata, show = False, log = False)
-        # plt.savefig(output_plot + '/' + filename + '_hvg_noscale.png')
-
         # Save dataframe containing the list of genes, their mean, dispersions and dispersions_norm
-        # hvg_df = pd.DataFrame(adata.var)
         adata.rename(columns = {'means':'means', 'dispersions': 'dispersions'}, inplace = True)
         adata.to_csv(output_csv + '/' + filename + '_hvg.csv')
 

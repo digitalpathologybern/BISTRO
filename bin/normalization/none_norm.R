@@ -8,8 +8,7 @@ args <- commandArgs(trailingOnly = TRUE)
 count_matrix_path <- args[1]
 output_csv_path <- args[2]
 
-# Load count matrix and metadata csv
-# counts <- read.csv(count_matrix_path, row.names = 1)
+# Load count matrix
 message("Loading count matrix...")
 dt <- fread(count_matrix_path, check.names = FALSE)
 cellnames <- dt[[1]]
@@ -19,9 +18,9 @@ rownames(counts) <- as.character(cellnames)
 rm(dt); gc()
 message("Counts loaded (cells x genes): ", paste(dim(counts), collapse = " x "))
 
-# Get a vector of 1 for each column
+# Size factor 1 for every cell
 sf <- rep(1, nrow(counts))
-# Get input name and add _cpm 
+# Name of the input file, without its extension
 filename <- strsplit(count_matrix_path, split = "/")[[1]][length(strsplit(count_matrix_path, split = "/")[[1]])]
 filename <- strsplit(toString(filename), split='.csv')
 

@@ -5,15 +5,15 @@
 BISTRO is an integrative preprocessing and diagnostic tool for imaging-based
 spatial transcriptomics (iST) data: CosMx, Xenium, and MERSCOPE. It is a
 Nextflow (DSL2) pipeline organized in three layers. The preprocessing layer
-runs 11 normalization methods and HVG selection in parallel on the same
-dataset; the diagnostic layer evaluates each resulting representation on FOV
-batch effects, mean-variance behaviour, HVG selection stability, and
-cell-type-annotation agreement; and the decision layer bundles all diagnostics
-into a self-contained HTML report that supports choosing a pipeline for the
-dataset and the intended analysis. BISTRO has two modes of use: applied to a
-single new dataset, which is its intended use, and applied across many
-datasets, which is how the manuscript characterized its diagnostics on 21
-public slides.
+runs 11 normalization methods and HVG (highly variable gene) selection in
+parallel on the same dataset; the diagnostic layer evaluates each resulting
+representation on FOV (field of view) batch effects, mean-variance behaviour,
+HVG selection stability, and cell-type-annotation agreement; and the decision
+layer bundles all diagnostics into a self-contained HTML report that supports
+choosing a pipeline for the dataset and the intended analysis. BISTRO has two
+modes of use: applied to a single new dataset, which is its intended use, and
+applied across many datasets, which is how the manuscript characterized its
+diagnostics on 21 public slides.
 
 This repository accompanies the BISTRO manuscript and contains the full,
 reproducible pipeline used to generate the results.
@@ -57,6 +57,13 @@ DECISION LAYER
   to be read with the manuscript's recommendations (Supplementary Table 1)
 ```
 
+Short names in the diagram and in the rest of this README: OLS, ordinary
+least squares; MELM, mixed-effects linear model; LRT, likelihood-ratio test;
+BIC, Bayesian information criterion; ARI, adjusted Rand index; NMI,
+normalized mutual information; AUROC, area under the receiver operating
+characteristic curve; GSVA, gene set variation analysis; QC, quality control;
+TMA, tissue microarray.
+
 Normalizations evaluated: `none`, `cpm`, `cp10k`, `cp100`, `tmm`, `scran`,
 `deseq2`, `areaNorm`, `scTransform`, `spanorm-logpac`, `spanorm-pearson`.
 Which of them run is set by `params.normalizations` (default: all eleven;
@@ -65,8 +72,9 @@ Which of them run is set by `params.normalizations` (default: all eleven;
 BISTRO ships two configurations as Nextflow profiles: `diagnose`, the
 lightweight diagnostic configuration recommended for a new dataset (no HVG
 benchmark, no spatial niche identification, annotation only at the configured
-HVG threshold, `hvgThreshold`, 0.75 by default), and `full`, the settings used
-throughout the manuscript. See
+HVG threshold, `hvgThreshold`, 0.75 by default), and `full`, which adds the
+HVG benchmark and the spatial niche identification and annotates at every HVG
+fraction. The 21 benchmark runs of the manuscript use `full`. See
 [Configurations](#configurations-the-diagnose-and-full-profiles).
 
 All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
@@ -78,12 +86,14 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 ```
 .
 ├── run_BISTRO.nf              # Top-level Nextflow workflow
+├── nextflow.config            # The two profiles, diagnose and full
 ├── sample_configs/            # One .config per dataset
+│   └── fov_order/             # FOV order tables of two CosMx slides (fovOrderPath)
 ├── bin/
-│   ├── preprocessing/         # FOV assignment (assign_fov.py)
-│   ├── normalization/         # 11 normalization scripts (R + Python)
-│   ├── annotation/            # InSituType (R)
-│   ├── evaluation/            # Batch effect, transformation, HVG bench, ARI
+│   ├── preprocessing/         # FOV assignment (assign_fov.py), Xenium FOV map (make_fov_map.py)
+│   ├── normalization/         # The 11 normalization layers (R + Python)
+│   ├── annotation/            # InSituType (R), control features of the store
+│   ├── evaluation/            # Batch effect, transformation, HVG benchmark, annotation agreement, spatial niches
 │   ├── plotters/              # UpSet, pathway, GSVA, colormaps
 │   ├── report/                # HTML report generator, decision summary, decision_bands.json
 │   ├── find_hvg.py
@@ -112,6 +122,7 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 │       ├── run_demo.sh
 │       ├── run_demo_slurm.sbatch
 │       └── ground_truth.json
+├── tests/                     # Unit tests (pytest) on synthetic data
 ├── LICENSE
 ├── .gitignore
 └── README.md
@@ -354,8 +365,9 @@ be minutes.
 
 A self-contained, fully simulated dataset lives in
 [`examples/demo-dataset/`](examples/demo-dataset/). It exercises every stage of
-the pipeline on one machine in minutes and needs no access to the manuscript
-data, which is far too large to serve as a demo.
+the pipeline except the pathway analysis (the demo sets `skip_pathway = true`)
+on one machine in minutes and needs no access to the manuscript data, which is
+far too large to serve as a demo.
 
 The inputs are committed to the repository (~830 KB), so they can be inspected
 without running anything, and they are also reproducible from the generator at
@@ -383,13 +395,18 @@ sbatch examples/demo-dataset/run_demo_slurm.sbatch
 That variant layers
 [`demo.cluster.config`](examples/demo-dataset/demo.cluster.config) on top of
 `demo.config` to load environment modules per process, and runs the whole demo
-inside a single allocation.
+inside a single allocation. Both files are written for the cluster of the
+University of Bern (partition, module names and versions, a conda environment
+named `py311`): on another cluster, adapt them first. They read two
+environment variables, which have no default and are exported before `sbatch`:
+`BISTRO_HPC_WORKSPACE`, the workspace whose `Workspace` module is loaded, and
+`BISTRO_R_LIBS`, the R library that holds the BISTRO packages.
 
 ### Expected run time
 
 | | |
 |---|---|
-| **Wall time** | **11 min 27 s to 20 min 43 s** (three runs, 2026-11-11 and 2026-11-13) |
+| **Wall time** | **11 min 27 s to 20 min 43 s** (three runs) |
 | Hardware | 4 cores of an AMD EPYC 7742, 8 GB allocated |
 | Peak memory | 2.4 to 2.7 GiB |
 | Nextflow tasks | 67 |
@@ -647,6 +664,18 @@ params {
     separate_fovs = '1'            // SpaNorm per-FOV ('1') or global ('0')
     add_global    = '0'
 
+    // ── FOV assignment (optional, see "FOV assignment" below) ───────────
+    // fovMap    = '/path/to/fov_map.csv'  // per-cell FOV map, takes precedence over a fov
+    //                                     // column of obs and over rasterization
+    // fovTileUm = '600,720'               // width,height in µm of the rasterized pseudo-FOVs,
+    //                                     // instead of the default of the technology
+
+    // ── Batch-effect model (optional) ───────────────────────────────────
+    // vc_column           = 'patient'     // obs column the FOVs are nested in (the cores
+    //                                     // of a tissue microarray within patients)
+    // fixed_effect_column = 'location'    // obs column used as the fixed effect instead of
+    //                                     // the tissue annotation
+
     // ── Normalization layers ────────────────────────────────────────────
     // Space-separated; 'none' is mandatory; a name that is not implemented
     // is reported with a warning and skipped. Default: all eleven.
@@ -656,6 +685,12 @@ params {
     output_folder_path = '/path/to/output/MyDataset/'
     outputNorm = 'norm'; outputHVG = 'hvg'; outputAnno = 'annotation'
     outputEval = 'evaluation'; outputPlots = 'plots'; outputPathway = 'pathway'
+    outputTrans = 'trans'; outputDims = 'dims'; temporary = 'tmp'
+
+    // ── Colours of the cell types ───────────────────────────────────────
+    // No default; needed whenever the annotation runs. A text file without
+    // header, one colour per line, with more lines than cell types.
+    color_list = '/path/to/color_list.txt'
 
     // ── HVG benchmark ───────────────────────────────────────────────────
     hvg_fractions        = '0.1 0.25 0.5 0.75 1.0'
@@ -711,7 +746,7 @@ params {
     regions_are_computational = false           // true: the tissue annotation is computational,
                                                 // no enrichment against it
 
-    // ── Reference annotation (HVG benchmark, Phase 4b) ───────────────────
+    // ── Reference annotation (marker-gene AUROC of the HVG benchmark) ────
     // Optional. Leave empty to use the pipeline's own InSituType output for
     // the `none` normalization at 100% HVG. Must be set to an existing
     // annotation CSV when skip_annotation = true and skip_hvg_bench = false.
@@ -722,9 +757,8 @@ params {
     skip_pathway    = false
     // skip_hvg_bench = false      // set by the profiles (diagnose: true,
                                    // full: false); a value here overrides them
-    // skip_batch_effect = true    // leave out the batch-effect evaluation, for
-                                   // a run whose batch-effect analysis is
-                                   // computed afterwards as a pass of its own
+    skip_batch_effect = false      // true leaves the batch-effect evaluation
+                                   // out of the run
     // skip_niche = false          // spatial niche identification; set by the
                                    // profiles (diagnose: true, full: false)
     restore_published = true       // skip a step if its outputs already exist
@@ -736,6 +770,50 @@ and the UpSet plot; `annotation_fractions` says at which of those fractions
 the cell-type annotation and the pathway analysis run. By default that is the
 configured HVG threshold alone (`hvgThreshold`, 0.75 by default), which is the
 only fraction the annotation agreement reads.
+
+### FOV assignment
+
+The process `assignFOV` gives every cell its field of view (FOV) identifier,
+from the first of three sources that applies:
+
+1. `fovMap`, a per-cell FOV map: a CSV with the columns `cell_id`, `fov` and,
+   optionally, `fov_perp` and `fov_name`. It is meant for Xenium, which
+   records the tile of each transcript (`fov_name`, analysis software 1.4
+   onward) and no tile in the cell table.
+   `bin/preprocessing/make_fov_map.py` builds the map from the vendor's
+   transcript table: each cell gets the tile that holds most of its
+   transcripts, and the tiles are numbered row by row over their labels
+   (`fov`) and column by column (`fov_perp`):
+
+   ```bash
+   python bin/preprocessing/make_fov_map.py --transcripts transcripts.parquet --output fov_map
+   ```
+
+2. a `fov` column of `obs` with more than one value, the native FOVs of a
+   platform that reports them per cell;
+3. otherwise, pseudo-FOVs rasterized from `x_local_um` / `y_local_um` on a
+   grid with the tile size of the technology (600 × 720 µm for Xenium,
+   223 × 223 µm for MERSCOPE), numbered row by row (`fov`) and column by
+   column (`fov_perp`). `fovTileUm = 'width,height'` sets another tile size.
+
+Among the sample configurations, five Xenium ones set `fovMap` and two set
+`fovTileUm`.
+
+### FOV order file
+
+`fovOrderPath` names an optional CSV with the columns `fov` and `order`, one
+row per field of view (FOV). The FOV index of the drift test and of the
+batch-effect tables is then the rank of each FOV in that order instead of the
+rank of its identifier, and the intercepts table carries it in the column
+`fov_index`. Every FOV of the run must be listed, and no two FOVs may share an
+order. Two sample configurations use such a file,
+`cosmx-normalPancreas-18k.config` and `cosmx-normalPrefrontalCortex.config`.
+Their tables ship with the repository, in
+[`sample_configs/fov_order/`](sample_configs/fov_order/), named after their
+configuration; each holds the FOV identifiers of the slide and the order that
+the data release of the slide gives them. The two configurations point at them
+through `projectDir`, the folder that holds `run_BISTRO.nf`, so the path
+resolves wherever the repository is cloned.
 
 ### Per-FOV quality-control signals
 
@@ -820,8 +898,9 @@ The annotation uses no random numbers: the same inputs give the same labels.
 
 ### Reference annotation for the HVG benchmark
 
-Phase 4b of the HVG benchmark (marker-gene AUROC) scores each normalization
-against a fixed set of cell-type labels. By default those labels are the
+The marker-gene AUROC of the HVG benchmark (phase 4b in
+`bin/evaluation/hvg_benchmark.py`) scores each normalization against a fixed
+set of cell-type labels. By default those labels are the
 InSituType calls for the `none` normalization at 100% HVG
 (`annotation/1.0_HVG_none_annotation.csv`), which the pipeline produces itself.
 
@@ -848,7 +927,7 @@ ways out.
 | Profile | HVG benchmark | Spatial niches | Annotation and pathway analysis | Use |
 |---|---|---|---|---|
 | `diagnose` | skipped (`skip_hvg_bench = true`) | skipped (`skip_niche = true`) | at the configured HVG threshold only (`annotation_fractions = 'threshold'`, that is `hvgThreshold`, 0.75 by default) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
-| `full` | run (`skip_hvg_bench = false`) | run (`skip_niche = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the settings used throughout the manuscript |
+| `full` | run (`skip_hvg_bench = false`) | run (`skip_niche = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the configuration of the 21 benchmark runs of the manuscript |
 
 Both run every layer of `normalizations`, the batch-effect evaluation, the
 transformation analysis, HVG selection at every fraction of `hvg_fractions`,
@@ -861,20 +940,47 @@ nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
 nextflow run run_BISTRO.nf -c my_dataset.config -profile full
 ```
 
+Number of Nextflow tasks of one run, with the eleven normalization layers and
+the five HVG fractions of the sample configurations (the processes are those
+of `run_BISTRO.nf`):
+
+| Step (process) | `full` | `diagnose` |
+|---|---|---|
+| Read the store, assign FOVs (`readZarr`, `assignFOV`) | 2 | 2 |
+| Normalization, one task per layer | 11 | 11 |
+| HVG selection, one task per layer (`hvg_selection`), and the UpSet plot (`hvg_upset_plot`) | 11 + 1 | 11 + 1 |
+| Spatial niches, one task per layer (`niche_identification`), and the pairwise ARI (`niche_pairwise_ari`) | 11 + 1 | 0 |
+| Pathway analysis, one task per annotation fraction (`pathway_analysis_hvg`) | 5 | 1 |
+| Annotation: control features (`control_features`), InSituType per annotation fraction (`insitutype_annotation`), colour map (`cell_type_to_colormap`) | 1 + 5 + 1 | 1 + 1 + 1 |
+| Batch-effect evaluation (`batch_effect_evaluation`) | 1 | 1 |
+| Transformation analysis (`transformation_analysis`) | 1 | 1 |
+| HVG benchmark, one task per layer and HVG fraction (`hvg_benchmark`) | 55 | 0 |
+| Annotation agreement (`annotation_agreement`) | 1 | 1 |
+| Report (`generate_report`) | 1 | 1 |
+| **Total** | **108** | **33** |
+
+The demo, with two HVG fractions and without the pathway step, comprises 67
+tasks under `full`.
+
 Without `-profile` the workflow defaults apply: the benchmark and the niche
 identification run, the per-FOV signal diagnostic does not, and the
 annotation is computed at the configured HVG threshold (`hvgThreshold`, 0.75
 by default) and, because the benchmark takes it as its reference labels, at
-`1.0`. This default is neither configuration: use `-profile full` to reproduce
-the manuscript and `-profile diagnose` for a new dataset.
+`1.0`. This default is neither configuration: use `-profile full` for the
+configuration of the benchmark runs of the manuscript and `-profile diagnose`
+for a new dataset.
 
 Precedence: a profile is applied when `nextflow.config` is read, before the
 `-c` files, so a dataset config that sets `skip_hvg_bench`, `skip_niche` or
-`annotation_fractions` itself overrides the profile (the sample configs keep
-`skip_hvg_bench` and `annotation_fractions` commented and leave `skip_niche`
-unset). `annotation_fractions` takes the sentinels `threshold`
-and `all` for the same reason: the profile cannot read the `hvgThreshold` or
-`hvg_fractions` of a config applied after it, so `run_BISTRO.nf` resolves them.
+`annotation_fractions` itself overrides the profile. The 21 benchmark
+configurations of `sample_configs/` set none of the three
+(`annotation_fractions` is a commented line there), so the profile decides.
+The in-house configuration, `TMA_1404.config`, sets `skip_hvg_bench = true`
+and `skip_niche = true`: under `-profile full` it runs neither the HVG
+benchmark nor the niche step. `annotation_fractions` takes the sentinels
+`threshold` and `all` for the same reason: the profile cannot read the
+`hvgThreshold` or `hvg_fractions` of a config applied after it, so
+`run_BISTRO.nf` resolves them.
 The report records which stages ran in `stages_computed.json` (see
 [Outputs](#outputs)).
 
@@ -923,14 +1029,53 @@ cp sample_configs/xenium-cancerBreast-5k.config my_dataset.config
 
 Then edit, at minimum: `zarrFile`, `scReferenceFile`, `tissueAnnotation`,
 `datasetName`, `output_folder_path`, `workDir` and `color_list`. Every
-parameter is documented in [Configuration](#configuration).
+parameter is documented in [Configuration](#configuration). Where the copied
+configuration sets them, also remove or repoint `params.fovMap` (five Xenium
+configurations, the one copied above among them; see
+[FOV assignment](#fov-assignment)), `params.fovTileUm` (two Xenium
+configurations) and `fovOrderPath` (two CosMx configurations, see
+[FOV order file](#fov-order-file)): they belong to the slide of that
+configuration.
+
+Three things are specific to the cluster on which the manuscript runs were
+made and have to be dealt with on any other system:
+
+- **The `process { ... }` block at the bottom of the file, with the
+  `executor { ... }` block after it.** It submits every task to Slurm
+  (`executor = 'slurm'`) with a queue, a quality of service and an account of
+  that cluster (`queue`, `clusterOptions`), and its `beforeScript` entries
+  load environment modules, point `R_LIBS_USER` at an R library on that
+  cluster and activate a conda environment named `py311`. Replace the whole
+  block with the executor, the resources and the environment setup of your
+  system. The selectors `withLabel: 'r_process'` and
+  `withLabel: 'python_process'` are where the R and the Python environment of
+  the tasks are prepared.
+  [`examples/demo-dataset/demo.config`](examples/demo-dataset/demo.config)
+  holds a block for a single machine (`executor = 'local'`, no `beforeScript`:
+  the tasks use the R installation and the conda environment that are active
+  when Nextflow is launched).
+- **The pathway step.** The process `pathway_analysis_hvg` of `run_BISTRO.nf`
+  runs `module load CMake` before its R script, so it needs a system with
+  environment modules that provides a module of that name. On any other
+  system set `skip_pathway = true`: `stages_computed.json` then records the
+  pathway analysis as skipped, and the decision summary carries no pathway
+  neutrality value.
+- **`color_list`.** The parameter has no default and is needed whenever the
+  annotation runs. It names a text file without header with one colour per
+  line, and it must hold more lines than there are cell types in the
+  annotation: `bin/plotters/create_colormap.R` gives each cell type the number
+  of a line of its own. The sample configurations name a file that is not
+  part of the repository;
+  [`examples/demo-dataset/demo_color_list.txt`](examples/demo-dataset/demo_color_list.txt)
+  (ten colours) serves for up to nine cell types.
 
 **3. Size the resources.** The `process` block memory in the sample configs is
 set for datasets of up to ~10⁶ cells × 18,000 genes. For a smaller panel,
 reduce it; see the table under [Hardware](#hardware).
 
 **4. Run.** For a new dataset, start with the `diagnose` profile; `full`
-reproduces the manuscript settings, with the HVG benchmark:
+adds the HVG benchmark and the spatial niche step, the configuration of the
+benchmark runs of the manuscript:
 
 ```bash
 nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
@@ -960,15 +1105,36 @@ cp examples/run_bistro_local.sh my_run.sh
 bash my_run.sh
 ```
 
-The launcher pins per-run `workDir` and Nextflow cache so multiple datasets do
-not collide, and it forwards exit codes so it is safe to wrap in `cron`,
-`tmux`, or your own scheduler.
+The launcher runs `-profile diagnose`; change it to `-profile full` for the
+HVG benchmark and the spatial niche step. It starts each run in its own launch
+directory with its own Nextflow home (`NXF_HOME`), so that the logs and the
+lock files of several datasets do not collide, and it forwards exit codes so
+it is safe to wrap in `cron`, `tmux`, or your own scheduler. It also exports
+`NXF_WORK`, which sets the work directory only when the configuration does
+not: a `workDir` in the configuration, as in every sample configuration, takes
+precedence.
+
+### Running the tests
+
+The unit tests in [`tests/`](tests/) cover the batch-effect evaluation, the
+per-FOV signal diagnostic, the niche identification and the decision summary.
+They run in process on synthetic data, without network access, and need
+`pytest` in the BISTRO Python environment (a test dependency: it is not in
+`envs/requirements-lock.txt`). From the repository root:
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests
+```
+
+Set the three thread variables in the shell, as above. The fits of the tests
+are small, and without the limit every linear-algebra call opens one thread
+per core, which makes the suite many times slower on a machine with many
+cores. With one thread the suite takes one to two minutes.
 
 ### Common problems
 
 | Symptom | Cause |
 |---|---|
-| `No such variable: referenceAnnotationPath` | fixed; update to the current revision |
 | `Unknown technology: ...` | `technology` must be exactly `CosMx`, `Xenium` or `MERSCOPE` |
 | R package "not found" that is definitely installed | a missing system library, not a missing package. Run `Rscript envs/install_R_packages.R --check` |
 | `Importing the numpy C-extensions failed` | `PYTHONPATH` from environment modules is shadowing the conda env; clear it (`env -u PYTHONPATH ...`) |
@@ -977,6 +1143,7 @@ not collide, and it forwards exit codes so it is safe to wrap in `cron`,
 | `module load CMake` not found | only the pathway step does this; set `skip_pathway = true` off-cluster |
 | `WARN: params.normalizations: '...' is not implemented and is skipped` | a layer name that BISTRO does not know; the warning lists the available names, and the run goes on without that layer |
 | `-profile diagnose` still runs the HVG benchmark | the dataset config sets `skip_hvg_bench` itself, which overrides the profile; comment the line out |
+| `-profile full` runs neither the HVG benchmark nor the niche step | the dataset config sets `skip_hvg_bench = true` or `skip_niche = true` itself (as `sample_configs/TMA_1404.config` does), which overrides the profile; comment the lines out |
 
 ---
 
@@ -1120,14 +1287,13 @@ symlink and, if only the checkpoints remain, reuses them.
 
 ## Reproducing the manuscript results
 
-Every per-slide result in the manuscript comes from running this pipeline once
-per dataset, with the config committed here and `-profile full`. Two steps of
-the manuscript cohort ran on the published outputs of those runs rather than
-inside them: the batch-effect evaluation (the runs set
-`skip_batch_effect = true`; the stage then ran on their normalized layers with
-200 bootstrap draws) and the spatial niche step (on 11 slides). The
+Every per-slide result in the manuscript comes from this pipeline, run once
+per dataset with the config committed here and `-profile full`. Such a run
+executes every stage, the batch-effect evaluation and the spatial niche step
+included; the in-house configuration leaves out the HVG benchmark and the
+niche step (see [The 22 configurations](#the-22-configurations)). The
 cross-dataset tables, the reference table of the decision summary and the
-figures are built from the run folders by
+data panels of the figures are built from the run folders by
 [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark).
 
 > **Data availability.** The processed `filtered.zarr` archives, scRNA-seq
@@ -1172,7 +1338,7 @@ default, sets `set.seed(123)`.
 | `cosmx-normalLiver-1k.config` | CosMx-NormalLiver-1k | CosMx | 1k | Liver (normal) |
 | `cosmx-normalPancreas-18k.config` | CosMx-Pancreas-18k | CosMx | 18k | Pancreas |
 | `cosmx-normalPrefrontalCortex.config` | CosMx-PrefrontallCortex-6k | CosMx | 6k | Prefrontal cortex |
-| `TMA_1404.config` | TMA1404 | CosMx | n/a | CRC liver-metastasis TMA |
+| `TMA_1404.config` | TMA1404 | CosMx | 1k | CRC liver-metastasis TMA |
 | `merscope-brain-1k.config` | MERSCOPE-Brain-1k | MERSCOPE | 1k | Brain |
 | `merscope-coloncancer-500-p1.config` | MERSCOPE-ColonCancer-P1-500 | MERSCOPE | 500 | Colon |
 | `merscope-livercancer-500-p1.config` | MERSCOPE-LiverCancer-P1-500 | MERSCOPE | 500 | Liver |
@@ -1193,8 +1359,12 @@ and `'0'`. Five configs deviate deliberately:
   `xenium-cancerCervical-5k.config`**: `separate_fovs = '1'` with
   `add_global = '0'`, the only Xenium datasets run per-FOV, because of the
   5,000-plex panel size.
-- **`TMA_1404.config`**: the only one with `skip_hvg_bench = true` and with
-  `vc_column = 'patient'`, since a TMA carries multiple patients per slide.
+- **`TMA_1404.config`**, the in-house configuration: the only one with
+  `skip_hvg_bench = true` and `skip_niche = true`, so that under
+  `-profile full` it runs neither the HVG benchmark nor the niche step; and
+  the only one with `vc_column = 'patient'`, since a tissue microarray (TMA)
+  carries multiple patients per slide, and with
+  `fixed_effect_column = 'location'`.
 - **`cosmx-cancerLiver-1k.config`**: the only one setting
   `restore_published = true` explicitly.
 
@@ -1215,8 +1385,10 @@ and `'0'`. Five configs deviate deliberately:
 
 ### Running them
 
-One invocation per dataset, with the `full` profile (the manuscript settings:
-HVG benchmark on, annotation at every fraction):
+One invocation per dataset. The 21 benchmark configurations are run with
+`-profile full`: HVG benchmark and niche step on, annotation at every
+fraction. The in-house configuration is launched with the same command; its
+own `skip_hvg_bench = true` and `skip_niche = true` switch the two steps off.
 
 ```bash
 for cfg in sample_configs/*.config; do
@@ -1229,18 +1401,45 @@ needs up to 768 GB for the scran and SpaNorm steps and produces 100–400 GB of
 intermediate matrices, so running all 22 concurrently is not realistic. Budget
 several hours to a day per large dataset.
 
+### Launch settings
+
+A sample configuration holds the dataset parameters and the resource requests
+of a run. The runs of the manuscript were launched with `-profile full` and
+with a few further settings, which say where a run writes and how its jobs are
+submitted to the scheduler. They were passed as additional `-c` files after
+the sample configuration; those files are not part of this repository. The
+output folder and the work directory of every run were redirected
+(`output_folder_path`, `workDir`). `restore_published = false` kept every step
+from being restored from files in the output folder.
+`executor.queueSize = 64` let up to 64 tasks of a run wait or run in the
+scheduler at the same time (the sample configurations hold 25). A job
+submission that the scheduler refused was retried
+(`executor.retry.maxAttempts = 15`, `executor.retry.maxDelay = '3 min'` and an
+`executor.submit.retry.reason` pattern for time-outs and input/output errors
+of the scheduler), and the submitted jobs carried a common name prefix.
+For every process of a run, the first attempt requested memory and time sized
+from the scheduler accounting of an earlier run of the same dataset; a retried
+task requested the memory of the sample configuration, or more where that
+earlier run had ended within 20 percent of its limit, and 23 hours. None of
+these settings changes what a run computes: a run of a benchmark configuration
+with `-profile full` executes every stage, the batch-effect stage and the
+niche step included (108 tasks, see
+[Configurations](#configurations-the-diagnose-and-full-profiles)).
+
 ### Where each result comes from
 
-| Manuscript section | Output |
+| Analysis of the manuscript | Output of a run |
 |---|---|
-| §2.2 FOV batch effect (τ², LRT, drift) | `evaluation/batch_effect/<datasetName>_batch_effect_summary.csv` |
-| §2.3 Transformation / mean–variance | `evaluation/transformation/<datasetName>_transformation_summary.csv` |
-| §2.4 HVG selection benchmark | `evaluation/hvg_benchmark/` |
-| §2.4 Annotation agreement | `evaluation/annotation_agreement/<datasetName>_pairwise_ari_0.75.csv` |
-| All figures | `BISTRO_report.html`, plus the per-step `plots/` directory |
+| FOV batch effect (τ², LRT, drift) | `evaluation/batch_effect/<datasetName>_batch_effect_summary.csv` |
+| Transformation / mean-variance | `evaluation/transformation/<datasetName>_transformation_summary.csv` |
+| HVG selection benchmark | `evaluation/hvg_benchmark/` |
+| Annotation agreement | `evaluation/annotation_agreement/<datasetName>_pairwise_ari_0.75.csv` |
+| Spatial niches | `evaluation/niche/` |
+| Diagnostic figures of one dataset | `BISTRO_report.html`, plus the per-step `plots/` directory |
 
-Cross-dataset summary figures aggregate the per-dataset CSVs above over the 21
-benchmark slides.
+The cross-dataset panels of the manuscript aggregate the per-dataset tables
+above over the 21 benchmark slides; the scripts that draw them are in
+BISTRO-benchmark.
 
 ---
 

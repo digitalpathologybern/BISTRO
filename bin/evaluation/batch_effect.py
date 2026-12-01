@@ -3,9 +3,9 @@
 BISTRO Batch Effect Evaluation
 ==============================
 
-Evaluates the intra-slide FOV-based batch effect for each normalization
-method by fitting an OLS model (tissue only) and a Mixed-Effects Linear
-Model (MELM) with FOV as a random intercept.
+Evaluates the intra-slide batch effect between fields of view (FOVs) for
+each normalization method by fitting an OLS model (tissue only) and a
+Mixed-Effects Linear Model (MELM) with FOV as a random intercept.
 
 Each layer is first assigned to a response class from its float64 row sums:
 library_size (modelled on log(1 + row sum)), pearson_residual (scTransform,
@@ -14,7 +14,8 @@ constant_sum (CP100, CP10K, CPM; scran where its size factors are
 extrapolated: every cell has the same total, no model is defined, the layer
 is reported as not applicable).
 
-Implements the batch-effect evaluation of the BISTRO manuscript (Section 4.6).
+Implements the batch-effect evaluation of the BISTRO manuscript (Methods,
+"Batch-effect evaluation").
 
 Outputs
 -------
@@ -284,8 +285,6 @@ def _light_model(results):
 
 # ============================================================================
 # Core analysis: process a single normalization layer
-# Source: NormAnalyzerPipeline._process_layer_fast
-#         (norm_analyzer.py, lines 1631-1734)
 # ============================================================================
 
 def evaluate_batch_effect_single_layer(
@@ -326,7 +325,7 @@ def evaluate_batch_effect_single_layer(
         is written with fit_status 'not_applicable_constant_library_size' and
         every statistic NaN.
 
-    For the two fitted classes (Section 4.6, Batch-effect evaluation, of the
+    For the two fitted classes (Methods, "Batch-effect evaluation", of the
     BISTRO manuscript):
 
       - Equation 1 (LR model):
@@ -350,7 +349,8 @@ def evaluate_batch_effect_single_layer(
       - Delta BIC = BIC_LR - BIC_MELM, both criteria counting the residual
         variance, so that Delta BIC = Lambda - log(N).
 
-      - With vc_column (the TMA's patient), FOVs are nested in it:
+      - With vc_column (the patient of a tissue microarray, TMA), FOVs are
+        nested in it:
             y_i = b0 + sum_k(bk * I[tissue_i = k]) + v_p[i] + u_j[i] + e_i
         v_p ~ N(0, sigma_p^2) is the patient intercept shared by that
         patient's FOVs and u_j ~ N(0, tau^2) the FOV intercept within it.
@@ -390,8 +390,8 @@ def evaluate_batch_effect_single_layer(
     technology : str
         iST platform name ('CosMx', 'Xenium', 'MERSCOPE').
     libsize_column, use_log :
-        Accepted for backward compatibility and ignored: the class of the
-        layer decides the response and its transform.
+        Accepted and ignored: the class of the layer decides the response
+        and its transform.
     tissue_column : str, optional
         Column name of the fixed effect in obs (default 'tissue_annotations').
     fov_column : str, optional
@@ -562,7 +562,7 @@ def evaluate_batch_effect_single_layer(
                                          and gate['n_nonfinite_rowsum'] == 0),
         'response_scale': response_scale,
         'response_sd': nan,
-        # Deprecated, kept for one release: True iff the class is constant_sum.
+        # True iff the class is constant_sum; response_class carries the class.
         'response_degenerate': response_class == 'constant_sum',
         'lrt_reference': LRT_REFERENCE,
         'vc_column': vc_column if vc_column else '',
@@ -1803,7 +1803,6 @@ def evaluate_fov_signals(obs, dataset_name, technology, output_dir,
 
 # ============================================================================
 # Pipeline: run batch effect evaluation across all normalization layers
-# Source: 01_run_norm_analyzer.py main loop (lines 267-339)
 # ============================================================================
 
 def run_batch_effect_pipeline(
@@ -2266,9 +2265,8 @@ def build_parser():
                         "the default); 'within' resamples cells inside a fixed "
                         "FOV set (conditional interval, much narrower).")
     p.add_argument("--use_log", action="store_true", default=True,
-                   help="Accepted for backward compatibility and ignored by "
-                        "the per-layer evaluation: the class of a layer "
-                        "decides its transform")
+                   help="Accepted and ignored by the per-layer evaluation: "
+                        "the class of a layer decides its transform")
     p.add_argument("--diagnostic_fov_ols", action="store_true", default=False,
                    help="Also fit the OLS with tissue plus FOV dummies "
                         "(diagnostic; aic_with_fov, bic_with_fov)")

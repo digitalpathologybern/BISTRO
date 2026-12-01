@@ -1,8 +1,9 @@
 # BISTRO demo dataset
 
 A small, fully simulated imaging-based spatial transcriptomics dataset that
-runs the complete BISTRO pipeline on one machine in minutes, with **no access
-to the manuscript data required**.
+runs the BISTRO pipeline on one machine in minutes (every stage except the
+pathway analysis, which `demo.config` switches off), with **no access to the
+manuscript data required**.
 
 It serves two purposes:
 
@@ -27,8 +28,8 @@ bash run_demo.sh
 `run_demo.sh` does three things: generates the simulated inputs, converts the
 reference profiles into the `.RData` InSituType expects, and runs the pipeline
 with `demo.config` under `-profile full`, the configuration in which the
-per-FOV quality-control signal diagnostic that `demo.config` enables is
-honoured.
+quality-control signal diagnostic per field of view (FOV) that `demo.config`
+enables is honoured.
 
 To regenerate only the data:
 
@@ -56,7 +57,10 @@ sbatch examples/demo-dataset/run_demo_slurm.sbatch
 That allocates one node, generates the data, runs the pipeline with
 `demo.cluster.config` layered on top of `demo.config` (which adds the
 `module load` blocks per process label), and finishes by verifying the
-outputs. Adjust `--partition` and `R_LIBS_USER` for your site.
+outputs. Export `BISTRO_HPC_WORKSPACE` (the workspace whose `Workspace` module
+is loaded) and `BISTRO_R_LIBS` (the R library that holds the BISTRO packages)
+before submitting; neither has a default. Adjust `--partition` and the module
+lines for your site.
 
 The overlay keeps `demo.config` itself free of any cluster assumptions, so the
 same config works unchanged off-cluster.
@@ -105,7 +109,7 @@ Headline numbers from that run:
 | Drift slope per FOV | −0.02331 | −0.02129 |
 | Drift correlation | r = −0.519 | r = −0.503 |
 | Cell types | 5 | ARI = 1.000 |
-| Marker genes in top 25 % HVG | 40 planted | 26 recovered, 10 expected by chance (p = 1.2 × 10⁻⁹) |
+| Marker genes in the top 25 % of highly variable genes (HVG) | 40 planted | 26 recovered, 10 expected by chance (p = 1.2 × 10⁻⁹) |
 | Mean–variance slope, raw counts | NB, θ = 10 | 1.288 (→ −0.031 under log(x+0.5)) |
 | LRT for the FOV effect | n/a | p ≈ 0, ΔBIC = 1620.1 |
 | End-to-end bias shift over the 16 FOVs | n/a | 37.6 % |
@@ -152,9 +156,9 @@ a stromal rim, an immune periphery) rather than bands. This matters more than
 it looks. The batch-effect model is
 `log_LS ~ C(tissue_annotations) + (1|FOV)`, and the drift analysis regresses
 the per-FOV random intercepts on the FOV index. Horizontal bands are nearly
-collinear with a row-major FOV index (measured at r = −0.84 in an earlier
-version of this simulation), so the tissue fixed effect absorbs the injected
-acquisition drift and the drift analysis finds almost nothing. Radial distance
+collinear with a row-major FOV index (|r| = 0.84 on this grid), so the tissue
+fixed effect would absorb the injected acquisition drift and the drift
+analysis would find almost nothing. Radial distance
 is symmetric about the middle rows, so it is nearly uncorrelated with
 acquisition order (r ≈ 0.00) while staying spatially contiguous, which the
 HVG spatial-coherence phase needs.
@@ -176,7 +180,7 @@ Five things are deliberately planted:
 
 | Injected | Recovered by |
 |---|---|
-| per-FOV offset `u_f`, of known variance | the MELM random-intercept variance τ² (Equation 2) |
+| per-FOV offset `u_f`, of known variance | the random-intercept variance τ² of the mixed-effects linear model (MELM) |
 | systematic decline in `u_f` across FOV index | `drift_slope` / `drift_pearson_r` |
 | 40 cell-type marker genes carrying the between-type variance | HVG selection |
 | 5 cell types with distinct profiles | InSituType annotation |
@@ -224,10 +228,10 @@ the FOV index, and those are what the pipeline can recover. The nominal
 parameter is a property of the generative model; the realised value is a
 property of the data on disk.
 
-This also drove the choice of `DRIFT_SLOPE`. At an earlier value of −0.018 the
-drift was comparable to the FOV noise, and the seed-42 draw landed at
-r = −0.16, in the bottom 4 % of draws, leaving the drift analysis almost
-nothing to find. The current value makes the systematic component dominant, so
+This also sets the choice of `DRIFT_SLOPE`. With a slope of −0.018 the drift
+is comparable to the FOV noise, and the seed-42 draw lands at r = −0.16, in
+the bottom 4 % of draws, which leaves the drift analysis almost nothing to
+find. The value in the generator makes the systematic component dominant, so
 the demonstration holds across seeds rather than depending on a lucky one.
 
 **On the bootstrap CI.** `var_ci_lower` … `var_ci_upper` comes from
@@ -256,7 +260,7 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 | `skip_pathway` | `true` | `false` |
 | `fovSignals` | enabled, `mean_dapi` as the intensity column, `unassigned_transcript_fraction` for the assignment fraction | off |
 | niche grid | the workflow defaults (λ 0, 0.2, 0.8; resolutions 0.5, 0.8, 1.0), 2 CPUs and 4 GB per layer | the same grid, 4 CPUs and 64 GB per layer |
-| `restore_published` | `false` | `true` |
+| `restore_published` | `false` | `true`, the workflow default, in the sample configs; the benchmark runs were launched with `false` (see [Launch settings](../../README.md#launch-settings)) |
 | executor | `local` | `slurm` |
 
 `1.0` has to stay in `hvg_fractions`: the HVG benchmark's reference labels are

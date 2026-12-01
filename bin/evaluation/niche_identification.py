@@ -9,8 +9,9 @@ regions; the clusters inferred by BANKSY are called cellular niches.
 
 Model, per layer
 ----------------
-  1. The layer is restricted to the genes flagged True for it in the HVG mask
-     of the configured threshold (hvg/top_<fraction>_selected_hvg_per_method.csv).
+  1. The layer is restricted to the genes flagged True for it in the HVG
+     (highly variable gene) mask of the configured threshold
+     (hvg/top_<fraction>_selected_hvg_per_method.csv).
   2. pybanksy builds the spatial neighbour graphs on the cell centroids in
      micrometres (initialize_banksy: k_geom neighbours, scaled Gaussian decay,
      azimuthal Gabor filter up to order max_m).
@@ -44,8 +45,9 @@ Diagnostics, per partition
         over all cells of the distance to the nearest cell of the same niche.
   (iii) Pairwise ARI between the layers at the same setting (--pairwise, run
         once all layers are done).
-  (iv)  For each region spanning at least two FOVs, the NMI between niche and
-        FOV on its cells; summarized across regions weighted by cell number.
+  (iv)  For each region spanning at least two fields of view (FOVs), the NMI
+        between niche and FOV on its cells; summarized across regions weighted
+        by cell number.
   The number of niches and the ARI between adjacent settings of the same layer
   (the parameter-stability profile) are written beside them. With
   --seed_replicates N, every setting is also clustered with N further Leiden

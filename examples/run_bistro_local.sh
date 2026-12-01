@@ -12,9 +12,10 @@
 #        bash my_run.sh
 #
 # Notes:
-#   * BISTRO is heavy: scran, SpaNorm and the HVG benchmark each peak at
-#     several hundred GB of RAM on multi-thousand-cell datasets. For large
-#     panels you almost certainly want an HPC / cloud node, not a laptop.
+#   * BISTRO is heavy: scran, SpaNorm and the HVG (highly variable gene)
+#     benchmark each peak at several hundred GB of RAM on multi-thousand-cell
+#     datasets. For large panels you almost certainly want an HPC / cloud
+#     node, not a laptop.
 #   * Each dataset should use its OWN  NXF_CACHE  and  WORK_DIR  to avoid
 #     Nextflow lock conflicts when running multiple BISTRO jobs in parallel.
 # ============================================================================
@@ -28,7 +29,10 @@ BISTRO_DIR="/path/to/BISTRO"
 # Dataset config file. Pick one from sample_configs/ or write your own.
 CONFIG_PATH="${BISTRO_DIR}/sample_configs/xenium-cancerBreast-5k.config"
 
-# Per-run scratch directory. Nextflow writes all task work-dirs under here.
+# Per-run launch directory: Nextflow is started here and keeps its log and
+# its .nextflow/ folder in it. The task work directories go to
+# ${WORK_DIR}/work unless the config sets workDir, as the sample configs do:
+# a workDir of the config takes precedence over NXF_WORK.
 # Use a fresh directory for each dataset.
 WORK_DIR="${HOME}/bistro_runs/xenium-cancerBreast-5k"
 
@@ -49,9 +53,12 @@ echo "  work dir  : ${WORK_DIR}"
 echo "  nxf cache : ${NXF_CACHE}"
 echo
 
-# Run Nextflow.
+# Run Nextflow. -profile selects the configuration of BISTRO: diagnose, the
+# lightweight diagnostic configuration for a new dataset, or full, which adds
+# the HVG (highly variable gene) benchmark and the spatial niche step.
 nextflow run "${BISTRO_DIR}/run_BISTRO.nf" \
-    -c       "${CONFIG_PATH}" 
+    -c       "${CONFIG_PATH}" \
+    -profile diagnose
 
 NF_EXIT=$?
 echo ">>> Nextflow exited with code ${NF_EXIT}"

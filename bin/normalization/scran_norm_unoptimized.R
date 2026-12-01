@@ -56,7 +56,7 @@ message("Clusters calculated: ", length(unique(clusters)))
 gc()
 
 ## ───────────────────────────────────────────────
-## 5️⃣  Compute sum factors in chunks
+## 5️⃣  Compute sum factors
 ## ───────────────────────────────────────────────
 sce <- computeSumFactors(sce, clusters = clusters, min.mean = 0.1)
 message("Sum factors calculated")
@@ -67,23 +67,10 @@ message("Size factors computed (range: ",
 
 
 ## ───────────────────────────────────────────────
-## 6️⃣  Write output incrementally
+## 6️⃣  Write output
 ## ───────────────────────────────────────────────
 filename <- sub("\\.csv$", "", basename(count_matrix_path))
 
-# Normalize in chunks to avoid full dense matrix in RAM
-# out_path <- file.path(output_csv_path, paste0(filename, "_scran.csv"))
-# con <- file(out_path, open = "wt")
-# writeLines("cell," %>% paste(colnames(sce), collapse = ","), con)
-# block_size <- 1000
-# for (i in seq(1, 2, by = block_size)) {
-# # for (i in seq(1, nrow(assay(sce)), by = block_size)) {
-#   block <- assay(sce, "counts")[i:min(i + block_size - 1, nrow(sce)), , drop = FALSE]
-#   norm_block <- t(t(as.matrix(block)) / sf)
-#   write.table(norm_block, con, sep = ",", col.names = FALSE, row.names = TRUE, quote = FALSE, append = TRUE)
-#   rm(block, norm_block); gc()
-# }
-# close(con)
 message("Normalizing counts with scran size factors...")
 norm_counts <- sweep(assay(sce, "counts"), 2, sf, FUN = "/")
 rm(sce); gc()
@@ -96,7 +83,5 @@ message("Normalized counts saved.")
 # Save size factors
 sf_path <- file.path(output_csv_path, paste0(filename, "_scranSF.csv"))
 fwrite(data.table(cell = names(sf), size_factor = sf), sf_path)
-# data.table(cell = names(sf), size_factor = sf) |>
-#   fwrite(file.path(output_csv_path, paste0(filename, "_scranSF.csv")))
 
 message("Files saved successfully")

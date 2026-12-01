@@ -9,26 +9,7 @@ library(ggplot2)
 library(RColorBrewer)
 library(scatterpie)
 
-# Python is needed for leidenalg library
-# To make this work, I had to modify the file: /storage/homefs/jc23k573/.local/easybuild/software/R/4.4.1-gfbf-2023b/lib64/R/etc/Renviron
-# module load libxml2
-# module load GLPK/5.0-GCCcore-10.3.0
-# module load ImageMagick
-
-# Function to create pie charts for each cluster
-# add_pie_charts <- function(plot, proportions, cell_type_colors) {
-#     # Scale proportions$size to c(4, 15)
-#     proportions$size <- scales::rescale(proportions$size, to = c(0.3, 0.6))
-#     plot <- plot + 
-#         geom_scatterpie(aes(x, y, r=size),
-#                         data = proportions, 
-#                         cols = names(cell_type_colors),  # Use the dynamically created cell types
-#                         pie_scale = 0.1) + 
-#         scale_fill_manual(values = cell_type_colors) + # Use the dynamically created colors
-#         coord_fixed()
-
-#     return(plot)
-# }
+# System libraries needed at load time: libxml2, GLPK, ImageMagick.
 
 npcs <- 25
 npcs_small <- 25
@@ -41,7 +22,6 @@ hvg_csv_path <- args[3]
 output_csv_path <- args[4]
 output_plot_path <- args[5]
 use_global <- args[6]
-# norm_matrices_path <- args[6:length(args)]
 
 # All remaining arguments are the normalized matrices or annotations
 remaining_paths <- args[7:length(args)]
@@ -98,51 +78,6 @@ for (norm_matrix_path in norm_matrices_path) {
         seu[[paste0('banksy_', res)]] <- seu[['seurat_clusters']]
 
     }
-
-    # proportions_banksy <- seu@meta.data %>%
-    #     pivot_longer(cols = starts_with("banksy_"), names_to = "resolution", values_to = "cluster") %>%
-    #     group_by(resolution, cluster, CellType) %>%
-    #     summarise(Count = n()) %>%
-    #     group_by(resolution, cluster) %>%
-    #     mutate(Proportion = Count/sum(Count)) %>%
-    #     ungroup()
-
-    # # Get unique cell types and create a color palette
-    # cell_types <- unique(proportions_banksy$CellType)
-    # n_cell_types <- length(cell_types)
-
-    # # Generate colors using the RColorBrewer palette (or any other palette)
-    # colors <- brewer.pal(min(n_cell_types, 12), "Set3") # 'Set3' works well with categorical data
-    # if (n_cell_types > 12) {
-    #     colors <- colorRampPalette(brewer.pal(12, "Set3"))(n_cell_types)
-    # }
-
-    # # Create a named vector for the colors
-    # cell_type_colors <- setNames(colors, cell_types)
-
-    # seu_aux <- seu
-    # seu_aux[[]] <- na.omit(seu_aux[[]])
-    # gbank <- clustree(seu_aux, 'banksy_')
-
-    # # # Extract node positions (x, y) from the clustree plot
-    # node_positions <- gbank$data[, c("x", "y", "banksy_", "cluster", "node", "size")] %>%
-    #     rename(resolution = banksy_) %>%
-    #     # Add louvain_ to the cluster name to avoid conflicts with other clustering methods
-    #     mutate(resolution = paste0("banksy_", resolution))
-
-    # # Reshape the data from long to wide format
-    # proportions_wide_banksy <- proportions_banksy %>%
-    #     pivot_wider(names_from = CellType,    # CellType becomes the new column names
-    #                 values_from = Proportion, # The values will be from the 'Proportion' column
-    #                 values_fill = list(Proportion = 0)) %>% # Fill missing proportions with 0
-    #     group_by(resolution, cluster) %>%
-    #     summarise(across(everything(), sum)) %>% # Sum the proportions for each cluster
-    #     ungroup() %>%
-    #     left_join(node_positions, by = c("resolution", "cluster")) # Merge with the node positions
-
-
-    # gbank <- add_pie_charts(gbank, proportions_wide_banksy, cell_type_colors)
-    # ggsave(paste0(output_plot_path, '/clustree_banksy_', top_, '_HVG_', method, '_', npcs, 'pcs' ,'.png'), height = 12, width = 20, limitsize = FALSE)
 
     # Save metadata with clustering results
     write.table(seu[[]], 

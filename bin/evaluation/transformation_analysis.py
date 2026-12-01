@@ -5,7 +5,8 @@ BISTRO Transformation Analysis
 
 Evaluates variance stabilization across normalization-transformation
 combinations by computing per-gene mean/variance/PCA statistics and
-aggregating them into metrics described in Section 2.3 of the manuscript.
+aggregating them into the metrics of the manuscript (Methods, "Statistical
+properties of normalized counts").
 
 Two phases:
   Phase 1 (per-layer):
@@ -21,9 +22,9 @@ Two phases:
         2. Spearman rho: rank correlation between mean and variance
         3. LOWESS R-squared: smooth mean-variance dependence
         4. Binned CV: coefficient of variation of median variance across
-           equal-count mean-expression bins (Equation 7)
+           equal-count mean-expression bins (CV_var of the Methods)
 
-      Plus the PC1-mean correlation (Equation 6).
+      Plus the PC1-mean correlation.
 
 Outputs
 -------
@@ -71,7 +72,6 @@ from data_loader import (
 
 # ============================================================================
 # Transformation functions
-# Source: TransAnalyzerPipeline._sqrt, ._loga (trans_analyzer.py, lines 80-84)
 # ============================================================================
 
 def _sqrt(x):
@@ -245,8 +245,6 @@ def apply_standalone_transforms(raw_counts, alpha=0.05, theta=100):
 
 # ============================================================================
 # Phase 1: Per-layer transformation and statistics
-# Source: TransAnalyzerPipeline.apply_transformations_single_layer (line 199)
-#         TransAnalyzerPipeline.process_pca_and_stats_single_derived_layer (line 299)
 # ============================================================================
 
 def apply_transformations(base_data, base_layer, transformation_methods, pseudocounts):
@@ -308,9 +306,6 @@ def compute_mean_variance(matrix):
     """
     Compute per-gene mean and variance from an expression matrix.
 
-    Source: TransAnalyzerPipeline._calculate_mean_variance
-            (trans_analyzer.py, line 86)
-
     Parameters
     ----------
     matrix : np.ndarray or scipy.sparse matrix
@@ -335,9 +330,6 @@ def compute_pca_and_stats(sd_obj, layer_name, data_matrix, dataset_name, technol
     Temporarily registers the matrix as a layer in the AnnData object,
     runs scanpy PCA, extracts loadings, and cleans up. Returns a DataFrame
     with per-gene statistics suitable for downstream aggregation.
-
-    Source: TransAnalyzerPipeline.process_pca_and_stats_single_derived_layer
-            (trans_analyzer.py, line 299)
 
     Parameters
     ----------
@@ -411,7 +403,6 @@ def compute_pca_and_stats(sd_obj, layer_name, data_matrix, dataset_name, technol
 
 # ============================================================================
 # Phase 2: Aggregated variance stabilization metrics
-# Source: 02_transformation.ipynb, cell 48 (lines 187-292)
 # ============================================================================
 
 def _compute_binned_cv(mean_vals, var_vals, n_bins=20):
@@ -419,14 +410,13 @@ def _compute_binned_cv(mean_vals, var_vals, n_bins=20):
     Bin genes by mean expression into equal-count bins, compute median
     variance per bin, return CV across bins.
 
-    Implements Equation 7 from the BISTRO manuscript:
+    Implements the binned coefficient of variation of the BISTRO manuscript
+    (Methods, "Statistical properties of normalized counts"):
         CV_var = std(median_var_per_bin) / mean(median_var_per_bin)
 
     A CV near zero indicates uniform variance across the expression range
     (successful stabilization), while high values reveal residual
     mean-variance dependence.
-
-    Source: 02_transformation.ipynb, cell 48, line 187.
 
     Parameters
     ----------
@@ -464,8 +454,6 @@ def _compute_lowess_r2(mean_vals, var_vals, frac=0.6):
 
     R-squared near 0 indicates no mean-variance dependence (stabilized),
     while R-squared near 1 indicates strong residual dependence.
-
-    Source: 02_transformation.ipynb, cell 48, line 207.
 
     Parameters
     ----------
@@ -509,14 +497,12 @@ def compute_all_metrics(mean_var_stats, n_bins=20, lowess_frac=0.6):
          0 = stabilized.
       3. LOWESS R-squared: fraction of variance explained by a smooth
          mean-variance curve. 0 = stabilized.
-      4. Binned CV (Equation 7): coefficient of variation of median
+      4. Binned CV: coefficient of variation of median
          variance across equal-count bins. 0 = stabilized.
 
     Layers belonging to RAW_ONLY_NORMS (scTransform, SpaNorm) are only
     evaluated in their 'raw' (untransformed) form, as they handle
     transformation internally.
-
-    Source: 02_transformation.ipynb, cell 48, line 228.
 
     Parameters
     ----------
@@ -575,7 +561,7 @@ def compute_all_metrics(mean_var_stats, n_bins=20, lowess_frac=0.6):
         # 3. LOWESS R-squared
         r2 = _compute_lowess_r2(mean_vals, var_vals, frac=lowess_frac)
 
-        # 4. Binned CV (Equation 7)
+        # 4. Binned CV
         bcv = _compute_binned_cv(mean_vals, var_vals, n_bins=n_bins)
 
         records.append({
@@ -598,7 +584,6 @@ def compute_all_metrics(mean_var_stats, n_bins=20, lowess_frac=0.6):
 
 # ============================================================================
 # Phase 2b: PC1-mean correlation
-# Source: 02_transformation.ipynb, cell 46 (line 122)
 # ============================================================================
 
 def compute_pc1_correlations(mean_var_stats, pc_col="PC1"):
@@ -609,11 +594,6 @@ def compute_pc1_correlations(mean_var_stats, pc_col="PC1"):
     expression magnitude rather than capturing biological variance,
     reflecting a failure of the transformation to decouple the first
     principal component from the expression level.
-
-    Implements the analysis described in Section 2.3 and referenced
-    in Equation 6 of the BISTRO manuscript.
-
-    Source: 02_transformation.ipynb, cell 46, line 122.
 
     Parameters
     ----------
@@ -664,7 +644,6 @@ def compute_pc1_correlations(mean_var_stats, pc_col="PC1"):
 
 # ============================================================================
 # Pipeline: run transformation analysis end-to-end
-# Source: 02_run_trans_analyzer.py main loop (lines 248-293)
 # ============================================================================
 
 def run_transformation_pipeline(

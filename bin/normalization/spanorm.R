@@ -10,12 +10,10 @@ set.seed(0)
 
 
 # ============================================================================
-# NOTE: FOV rasterization has been removed from this script.
-# FOV assignment is now centralized in bin/preprocessing/assign_fov.py
-# and runs as a Nextflow process (assignFOV) before normalization.
-# The 'fov' column is already present in the enriched metadata CSV.
-#
-# If you need to modify rasterization logic, edit:
+# The 'fov' column of the metadata CSV, the field of view (FOV) of each cell,
+# is written by the assignFOV process (bin/preprocessing/assign_fov.py), which
+# runs before the normalizations.
+# The rasterization of pseudo-FOVs lives in:
 #   utils/helpers.py -> rasterize_fov_grid()
 #   bin/preprocessing/assign_fov.py
 # ============================================================================
@@ -23,8 +21,6 @@ set.seed(0)
 
 # Read terminal parameters
 # Args: count_matrix, metadata, output_dir, separate_fovs, technology, transformation
-# NOTE: 'rasterize' parameter has been removed (was args[6]).
-#       Transformation is now args[6] instead of args[7].
 args <- commandArgs(trailingOnly = TRUE)
 count_matrix_path <- args[1]
 metadata_matrix_path <- args[2]
@@ -74,9 +70,9 @@ message("FOV identifiers loaded from metadata: ", length(unique(meta$fov)), " un
 filename <- strsplit(count_matrix_path, split = "/")[[1]][length(strsplit(count_matrix_path, split = "/")[[1]])]
 filename <- strsplit(toString(filename), split='.csv')
 
-# Create SpatialExperiment object
-# All platforms now use x_global_um / y_global_um or x_local_um / y_local_um
-# (standardized um-unit coordinate schema)
+# Create SpatialExperiment object. The coordinates are in micrometers:
+# x_global_um / y_global_um on CosMx, x_local_um / y_local_um on Xenium and
+# MERSCOPE.
 if (technology == 'CosMx') {
     spe <- SpatialExperiment(
         assay = list(counts = counts),
@@ -152,30 +148,15 @@ if (separate_fovs == "1") {
     original_col_indices <- all_cell_indices[cell_order_map]
     combined_logcounts_matrix <- matrix(NA, nrow=nrow(spe), ncol=ncol(spe)) 
 
-    ############################################################################################################
-    # CHECKPOINT VERSION
-    ############################################################################################################
-    # 2. Process FOVs with per-FOV checkpointing
+    # 2. Process the FOVs one by one, with a checkpoint per FOV
     pub_dir <- Sys.getenv("SPANORM_CHECKPOINT_DIR", output_csv_path)
 
-    # The checkpoint directory MUST be unique per adj.method. spaNormLog and
-    # spaNormPearson run concurrently and are handed the same
-    # SPANORM_CHECKPOINT_DIR by the workflow, so a shared directory caused two
-    # distinct failures:
-    #
-    #   1. Silent cross-contamination. Checkpoints were named fov_<N>.rds with
-    #      no reference to the method, and the loop skips any FOV whose file
-    #      already exists. Whichever process ran second loaded the other's
-    #      values and wrote them out under its own name, so a pearson layer
-    #      could contain logpac values with no error raised.
-    #
-    #   2. A crash. Each process calls unlink(ckpt_dir) when it finishes, which
-    #      deleted the directory out from under the process still running. The
-    #      survivor then died on its next saveRDS with
-    #      "gzfile: cannot open the connection".
-    #
-    # Keying the directory by transformation removes both at once: the two
-    # processes no longer share any path.
+    # The checkpoint directory is keyed by the transformation. spaNormLog and
+    # spaNormPearson run at the same time and receive the same
+    # SPANORM_CHECKPOINT_DIR from the workflow. Each process names its
+    # checkpoints fov_<N>.rds, reads back the ones it finds and removes its
+    # directory when it finishes, so each transformation has a directory of
+    # its own.
     ckpt_dir <- file.path(pub_dir, paste0("spanorm_checkpoints_", transformation))
     dir.create(ckpt_dir, showWarnings = FALSE, recursive = TRUE)
     cat(sprintf("Checkpoint directory: %s\n", ckpt_dir))
@@ -187,8 +168,8 @@ if (separate_fovs == "1") {
         fov <- fov_list[i]
         ckpt_file <- file.path(ckpt_dir, paste0("fov_", fov, ".rds"))
 
-        # Skip if checkpoint exists
-        # Validate the checkpoint by reading it; refit the FOV if it is unreadable.
+        # A FOV whose checkpoint reads back is not refitted; an unreadable
+        # checkpoint is removed and the FOV is refitted.
         ckpt_ok <- FALSE
         if (file.exists(ckpt_file)) {
             restored <- tryCatch(readRDS(ckpt_file), error = function(e) NULL)
@@ -240,76 +221,14 @@ if (separate_fovs == "1") {
         rm(current_counts, normalized_logcounts); gc()
     }
 
-    # Clean up this method's checkpoint dir after all FOVs complete. Only this
-    # method's directory is touched, never a sibling's.
+    # Remove the checkpoint directory of this transformation once every FOV
+    # is done.
     unlink(ckpt_dir, recursive = TRUE)
     cat(sprintf("All FOVs complete, checkpoints cleaned up (%s)\n",
                 basename(ckpt_dir)))
     flush.console()
 
-
-
-    ############################################################################################################
-    # ORIGINAL VERSION
-    ############################################################################################################
-    # # 2. Initialize a list for the normalized results
-    # logcounts_list <- list() 
-
-    # for(fov in fov_list) {
-    #   message('================================================')
-    #   message(fov)
-    #   message('================================================')
-
-    #   # Identify the columns for the current FOV
-    #   fov_cols <- spe$fov == fov 
-          
-    #   current_counts <- spe[, fov_cols]
-
-    #   # If we have less than 1000 cells, reduce splines df to 3
-    #   if (sum(fov_cols) < 1000) {
-    #     current_counts <- SpaNorm(current_counts, sample.p = sampling, df.tps = 3, adj.method = transformation) 
-    #   } else {
-    #     current_counts <- tryCatch({
-    #       SpaNorm(current_counts, sample.p = sampling)
-    #     }, error = function(e) {
-    #       print(paste("Error encountered with default df.tps for FOV", fov, ". Retrying with df.tps = 3."))
-    #       return(SpaNorm(current_counts, sample.p = sampling, df.tps = 3, adj.method = transformation))
-    #     })
-    #   }
-
-    #   normalized_logcounts <- assay(current_counts, 'logcounts')
-    #   print(normalized_logcounts[1:5, 1:5])
-          
-    #   # 3. Store the logcounts matrix
-    #   logcounts_list[[as.character(fov)]] <- normalized_logcounts
-    # }
-
-    # # # # n_cores <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = "6"))
-    # # # # logcounts_list <- bplapply(fov_list, function(fov) {
-    # # # #     message('================================================')
-    # # # #     message(fov)
-    # # # #     message('================================================')
-    # # # #     fov_cols <- spe$fov == fov
-    # # # #     current_spe <- spe[, fov_cols]
-
-    # # # #     if (sum(fov_cols) < 1000) {
-    # # # #         current_spe <- SpaNorm(current_spe, sample.p = sampling,
-    # # # #                               df.tps = 3, adj.method = transformation)
-    # # # #     } else {
-    # # # #         current_spe <- tryCatch({
-    # # # #             SpaNorm(current_spe, sample.p = sampling, adj.method = transformation)
-    # # # #         }, error = function(e) {
-    # # # #             message("Retrying FOV ", fov, " with df.tps = 3")
-    # # # #             SpaNorm(current_spe, sample.p = sampling,
-    # # # #                     df.tps = 3, adj.method = transformation)
-    # # # #         })
-    # # # #     }
-
-    # # # #     assay(current_spe, "logcounts")
-    # # # # }, BPPARAM = MulticoreParam(workers = n_cores))
-    # # # # names(logcounts_list) <- as.character(fov_list)
-
-    # 4. Final Assignment: Merge and Write ONCE
+    # 3. Merge the per-FOV matrices and assign them to the object once
     combined_matrix <- do.call(cbind, logcounts_list[as.character(unique(spe$fov))])
 
     original_colnames <- colnames(spe)

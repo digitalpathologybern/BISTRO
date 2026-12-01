@@ -1,8 +1,8 @@
 """
-BISTRO utilities: data loading, layer management, and FOV assignment.
+BISTRO utilities: data loading, layer management, and FOV (field of view)
+assignment.
 
-Consolidates shared I/O logic from NormAnalyzerPipeline, TransAnalyzerPipeline,
-and 03_HVG_benchmark.py into standalone functions usable from any evaluation script.
+Input and output functions shared by the evaluation scripts.
 
 Coordinate convention
 ---------------------
@@ -34,7 +34,6 @@ from shapely.affinity import affine_transform, scale as shapely_scale
 
 # ============================================================================
 # SpatialData loading
-# Source: NormAnalyzerPipeline.load_spatialdata_object (norm_analyzer.py, line 260)
 # ============================================================================
 
 def load_spatialdata(zarr_path):
@@ -70,9 +69,6 @@ def load_spatialdata(zarr_path):
 
 # ============================================================================
 # Normalization layer discovery and I/O
-# Source: discover_norm_layers from 03_HVG_benchmark.py (line 198)
-#         load_single_layer from 03_HVG_benchmark.py (line 232)
-#         unload_layer from NormAnalyzerPipeline (norm_analyzer.py, line 324)
 # ============================================================================
 
 def discover_norm_layers(nextflow_path):
@@ -237,7 +233,6 @@ def unload_layer(obj, layer_name):
 
 # ============================================================================
 # Dense layer extraction
-# Source: get_dense_layer from 03_HVG_benchmark.py (line 246)
 # ============================================================================
 
 def get_dense_layer(adata, layer_name):
@@ -341,16 +336,19 @@ def load_fov_info(nextflow_path):
 
 def assign_fov(sd_obj, technology, scale=1):
     """
+    Rasterize pseudo-FOVs in the obs tables of a SpatialData object (a CosMx
+    object is left as it is).
+
     .. deprecated::
-        Use ``bin/preprocessing/assign_fov.py`` as a Nextflow process instead.
-        FOV assignment is now centralized and runs once after readZarr.
-        Use ``load_fov_from_metadata()`` to read the pre-computed FOV
-        identifiers in evaluation scripts.
+        The workflow does not call this function. FOV assignment runs once,
+        after readZarr, as the Nextflow process assignFOV
+        (``bin/preprocessing/assign_fov.py``), and the evaluation scripts
+        read the FOV identifiers with ``load_fov_from_metadata()``.
     """
     import warnings
     warnings.warn(
-        "assign_fov() is deprecated. FOV assignment is now centralized in "
-        "bin/preprocessing/assign_fov.py. Use load_fov_from_metadata() instead.",
+        "assign_fov() is deprecated: FOV assignment runs in "
+        "bin/preprocessing/assign_fov.py. Use load_fov_from_metadata().",
         DeprecationWarning, stacklevel=2
     )
 
@@ -421,14 +419,11 @@ def load_tissue_annotations(sd_obj, annotation_path, he_alignment_path=None,
         # Build merge key.
         #
         # Some annotation exports order the two components of the cell ID the
-        # other way round (fov_cell vs cell_fov), so both orderings are tried.
-        # The choice is made by which ordering matches MORE cells, not by
-        # testing a single row: the first row of the annotation file is often
-        # a cell that quality control removed, in which case a first-row test
-        # concludes the format differs and silently swaps every key. That
-        # produces a merge that is both sparse and WRONG, because a swapped
-        # key can still collide with a different, real cell and attach that
-        # cell's annotation to it.
+        # other way round (fov_cell or cell_fov). Both orderings are built and
+        # the one that matches more cells of obs is kept. A single row cannot
+        # decide: any one cell of the annotation file may be absent from obs
+        # (removed by quality control), and a key in the wrong ordering can
+        # still equal the identifier of another cell.
         if 'cell_ID' in anno_df.columns:
             obs_index = set(sd_obj.tables['filtered'].obs.index.astype(str))
 
@@ -512,13 +507,7 @@ def load_tissue_annotations(sd_obj, annotation_path, he_alignment_path=None,
         # scaled by pixel_size to reach the micrometre space the cell
         # coordinates live in. When an alignment matrix is supplied it maps
         # H&E pixels to image pixels and is applied first; the scaling to
-        # micrometres happens either way.
-        #
-        # Previously the scaling was applied ONLY when an affine was given.
-        # Without one the polygons stayed in pixels while cells were compared
-        # in micrometres, so nothing intersected and every cell silently
-        # received "None". On the CosMx WTx colorectal slides (pixel_size
-        # 0.12) that put the polygons 8.3x too large and annotated 0 cells.
+        # micrometres is applied with or without an alignment matrix.
         geoms_series = anno_df["geometry"]
         if affine_params is not None:
             geoms_series = geoms_series.apply(
@@ -594,7 +583,6 @@ def load_tissue_annotations(sd_obj, annotation_path, he_alignment_path=None,
 
 # ============================================================================
 # Spatial coordinate extraction
-# Source: get_spatial_coordinates from 03_HVG_benchmark.py (line 254)
 # ============================================================================
 
 def get_spatial_coordinates(adata, sd_obj=None):
@@ -628,8 +616,8 @@ def get_spatial_coordinates(adata, sd_obj=None):
         ("x_global_um", "y_global_um"),
         ("x_local_um", "y_local_um"),
         ("x_centroid", "y_centroid"),
-        ("CenterX_global_px", "CenterY_global_px"),   # legacy fallback
-        ("CenterX_local_px", "CenterY_local_px"),      # legacy fallback
+        ("CenterX_global_px", "CenterY_global_px"),   # fallback: pixel columns
+        ("CenterX_local_px", "CenterY_local_px"),      # fallback: pixel columns
         ("x_location", "y_location"),
         ("center_x", "center_y"),
     ]

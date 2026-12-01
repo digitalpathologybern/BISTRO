@@ -5,6 +5,7 @@ BISTRO demo verification
 
 Checks a completed demo run against the ground truth planted by
 make_demo_dataset.py, and reports whether BISTRO recovered what was injected.
+Short names: FOV, field of view; HVG, highly variable gene.
 
 Two kinds of check are reported:
 
@@ -254,14 +255,13 @@ def check_batch_effect(out_dir, gt, rep):
     )
 
     # -- Bootstrap CI: reported, not failed on -------------------------------
-    # bootstrap_var_ci() now defaults to scheme='cluster': FOVs are resampled
-    # with replacement, so the interval DOES carry the uncertainty about which
-    # k offsets were drawn and is the interval for tau^2 as a variance
-    # component. That is what a cross-slide comparison needs, and it is what
-    # the manuscript's claims are about. With k=16 it is wide, on the order of
-    # +/-70%, and it is expected to cover the injected value most of the time.
-    # scheme='within' (cells resampled inside a fixed FOV set) remains
-    # available and gives the much narrower CONDITIONAL interval.
+    # bootstrap_var_ci() runs with scheme='cluster': FOVs are resampled with
+    # replacement, so the interval carries the uncertainty about which k
+    # offsets were drawn and is the interval for tau^2 as a variance
+    # component, the quantity compared between slides. With k=16 it is wide,
+    # on the order of +/-70%, and it is expected to cover the injected value
+    # most of the time. scheme='within' (cells resampled inside a fixed FOV
+    # set) gives the much narrower conditional interval.
     lo, hi = float(row["var_ci_lower"]), float(row["var_ci_upper"])
     if np.isfinite(lo) and np.isfinite(hi):
         rep.info(
@@ -450,8 +450,7 @@ def check_annotation(out_dir, rep):
     ari = adjusted_rand_score(truth.loc[shared, "true_cell_type"].astype(str),
                              calls.loc[shared, col].astype(str))
     # ARI is 0 in expectation for independent labellings, so anything clearly
-    # above 0 demonstrates real recovery. The threshold is deliberately loose;
-    # tighten it once a reference run establishes the achievable value.
+    # above 0 demonstrates real recovery. The threshold is deliberately loose.
     rep.check(
         "Annotation recovers the simulated cell types",
         ari > 0.20,
@@ -883,7 +882,7 @@ def main():
     check_decision_summary(out_dir, rep)
 
     print()
-    print("-- Batch effect (Section 2.2) ----------------------------------")
+    print("-- Batch effect ------------------------------------------------")
     if args.skip_batch_effect:
         check_batch_effect_skipped(out_dir, rep)
         rep.skip("Batch effect",
@@ -893,15 +892,15 @@ def main():
         check_fov_signals(out_dir, gt, rep)
 
     print()
-    print("-- Transformation (Section 2.3) --------------------------------")
+    print("-- Transformation ----------------------------------------------")
     check_transformation(out_dir, rep)
 
     print()
-    print("-- HVG selection (Section 2.4) ---------------------------------")
+    print("-- HVG selection -----------------------------------------------")
     check_hvg_recovery(out_dir, gt, rep)
 
     print()
-    print("-- Annotation (Section 2.4) ------------------------------------")
+    print("-- Annotation --------------------------------------------------")
     check_annotation(out_dir, rep)
     check_annotation_agreement(out_dir, rep)
 

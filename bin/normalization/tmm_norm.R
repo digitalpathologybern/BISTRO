@@ -19,7 +19,7 @@ counts <- t(counts)  # Transpose to genes x cells
 rm(dt); gc()
 message("Counts loaded (genes x cells): ", paste(dim(counts), collapse = " x "))
 
-# Get input name and add _cpm 
+# Name of the input file, without its extension
 filename <- strsplit(count_matrix_path, split = "/")[[1]][length(strsplit(count_matrix_path, split = "/")[[1]])]
 filename <- strsplit(toString(filename), split='.csv')
 

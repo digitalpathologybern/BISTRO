@@ -1,8 +1,8 @@
 """
-Tests of the per-FOV quality-control signal diagnostic of the batch-effect
-stage: the columns of each signal, the mixed model on a per-cell signal, the
-FOV-level regression, the assignment fraction, and the files the stage writes
-with the diagnostic on and off.
+Tests of the quality-control signal diagnostic per field of view (FOV) of
+the batch-effect stage: the columns of each signal, the mixed model on a
+per-cell signal, the FOV-level regression, the assignment fraction, and the
+files the stage writes with the diagnostic on and off.
 
 Everything runs in process on synthetic data, without network access:
 

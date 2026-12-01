@@ -7,18 +7,18 @@ library(Seurat)
 library(ggplot2)
 library(parallel)
 library(reshape2)
-# module load CMake NEEDED
+# scGSVA needs CMake on the PATH (with environment modules: module load CMake)
 
 
 custom_msigdbr <- function(species_name, category_name, subcategory_name) {
-    # Read csv
-    pathways_path <- '/storage/homefs/jc23k573/~/cosmx-tma-data/code/cosmx-metastasis-tma/cosmx-analysis-files/gene-sets/celltypes_markers_v2024.1.csv'
+    # Gene-set table (CSV), named by the environment variable BISTRO_GSVA_GENE_SETS
+    pathways_path <- Sys.getenv("BISTRO_GSVA_GENE_SETS")
+    if (!nzchar(pathways_path)) {
+        stop("Set the environment variable BISTRO_GSVA_GENE_SETS to the path of the gene-set table (CSV).")
+    }
     pathways <- read.csv(pathways_path)
-    #   print(head(pathways))
     set_table <- pathways %>%
         rename('genes' = 'GeneID', 'category_code' = 'gs_cat', 'sub_category_code' = 'gs_subcat', 'set_name' = 'Annot') %>%
-        # rename('gene_symbol' = 'genes', 'gs_cat' = 'category_code', 'gs_subcat' = 'sub_category_code', 'gs_name' = 'set_name') %>%
-        # rename('GeneID' = 'genes', 'gs_cat' = 'category_code', 'gs_subcat' = 'sub_category_code', 'Annot' = 'set_name') %>%
         filter(organism == species_name & gs_cat == category_name & gs_subcat == subcategory_name)
 
     # Reorganize the table so we have one row per gene with all the other information
@@ -62,7 +62,6 @@ colnames(all_results) <- as.list(unique(hsko_custom['Annot']))$Annot
 all_methods <- c()
 
 for (expression_csv in all_expression_csv) {
-    # expression_csv <- all_expression_csv[3]
     method <- strsplit(expression_csv, split = "/")[[1]][length(strsplit(expression_csv, split = "/")[[1]])]
     method <- strsplit(method, split = "_")[[1]][length(strsplit(method, split = "_")[[1]])]
     method <- substring(method, 1, nchar(method)-4)
@@ -78,7 +77,6 @@ for (expression_csv in all_expression_csv) {
     data <- data[,hvg_list]
     data <- t(as.matrix(data))
     
-    # data <- data[,1:20000]
     # Pseudobulk per core
     core_id <- colnames(data)
     ## For each core_id, remove everything unitl _ and get the last part as an integer
@@ -144,12 +142,6 @@ g <- ggplot(df_long, aes(x = MeanRepresentation, y = Pathway, fill = Method)) +
     # Remove the grid lines
     panel.grid.major = element_blank(),
     panel.grid.minor = element_blank(),
-    
-    # Increase the margin for the y-axis labels (pathway names)
-    # axis.text.y = element_text(margin = margin(b = 5)),  # Adjust the margin for more space
-
-    # Increase the plot margins (space around the entire plot)
-    # plot.margin = margin(t = 20, r = 20, b = 20, l = 20)
   )
 
 ggsave(paste0(output_plot_path, '/GSVA_analysis_top_', top_, 'HVG_CellTypes.png'), width = 15, height = 80, limitsize = FALSE)

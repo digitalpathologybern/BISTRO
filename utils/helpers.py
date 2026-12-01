@@ -2,12 +2,12 @@
 BISTRO utilities: shared helper functions and constants.
 
 All functions in this module are pure (stateless) and shared across
-the evaluation scripts. Sources are noted per function.
+the evaluation scripts.
 
 Coordinate convention
 ---------------------
 All spatial coordinates are in **micrometers (um)**. Column names:
-  - x_local_um, y_local_um   : cell centroid within its FOV
+  - x_local_um, y_local_um   : cell centroid within its FOV (field of view)
   - x_global_um, y_global_um : cell centroid in slide coordinates
   - fov_center_x_um, fov_center_y_um : FOV center in slide coordinates
   - area_um2                  : cell area in square micrometers
@@ -22,7 +22,6 @@ from scipy.stats import chi2
 
 # ============================================================================
 # Constants
-# Source: 02_transformation.ipynb, cell 48
 # ============================================================================
 
 TRANSFORM_ORDER = [
@@ -43,7 +42,6 @@ COMPOUND_NORMS = {"spanorm-logpac", "spanorm-pearson"}
 
 # ============================================================================
 # Library size computation
-# Source: NormAnalyzerPipeline._calculate_ls (norm_analyzer.py, line 244)
 # ============================================================================
 
 def calculate_library_size(matrix):
@@ -194,16 +192,13 @@ def classify_layer_response(rowsum64, layer_name, n_cells,
 
 # ============================================================================
 # Statistical helpers for batch effect evaluation
-# Source: nested functions inside NormAnalyzerPipeline._process_layer_fast
-#         (norm_analyzer.py, lines 1694-1705)
 # ============================================================================
 
 def var_ci_chisq(var_hat, n_groups, alpha=0.05):
     """
     Chi-squared approximation for confidence interval of random intercept
-    variance (tau-squared).
-
-    Implements Equation 5 from the BISTRO manuscript.
+    variance (tau-squared): the bounds (J - 1) var_hat / chi2 quantile with
+    J - 1 degrees of freedom, J the number of groups.
 
     Parameters
     ----------
@@ -455,7 +450,8 @@ def lrt_pvalue(model_restricted, model_full, n_vc=1, boundary=True,
     """
     Likelihood ratio test p-value comparing a restricted model to a full model.
 
-    Implements Equation 3 from the BISTRO manuscript:
+    The statistic is that of the BISTRO manuscript (Methods, "Batch-effect
+    evaluation"):
         Lambda = 2 * (loglik_full - loglik_restricted)
 
     Referenced to the boundary-corrected mixture
@@ -496,11 +492,7 @@ def lrt_pvalue(model_restricted, model_full, n_vc=1, boundary=True,
 
 
 # ============================================================================
-# FOV size definitions (in micrometers)
-# Source: NormAnalyzerPipeline._get_fov_size (norm_analyzer.py, line 211)
-#
-# Updated: values are now in micrometers (um), matching the standardized
-# coordinate schema where all spatial columns are in um.
+# FOV size definitions, in micrometers (um) like every spatial column
 # ============================================================================
 
 # Xenium rasterisation pitch in um. Override per dataset with params.fovTileUm.
@@ -538,7 +530,7 @@ def get_fov_size(technology, scale=1, tile_um=None):
     elif technology == 'CosMx':
         return [510.72, 510.72]
     elif technology == 'MERSCOPE':
-        # TODO: verify MERSCOPE pixel size and derive FOV dimensions in um
+        # Tile of the MERSCOPE pseudo-FOVs, in um
         return [223 / scale, 223 / scale]
     else:
         raise ValueError(f"Unknown technology: {technology}")
@@ -546,10 +538,8 @@ def get_fov_size(technology, scale=1, tile_um=None):
 
 # ============================================================================
 # FOV rasterization for Xenium / MERSCOPE
-# Source: rasterize_gene_expression standalone function (norm_analyzer.py, line 16)
-#
-# Updated: coordinates are now in um (no /1000 conversion), tile sizes in um,
-# output center columns use new naming convention.
+# Coordinates and tile sizes are in um; the center columns are named
+# fov_center_x_um and fov_center_y_um.
 # ============================================================================
 
 COORD_NN_MIN_UM = 2.0
@@ -775,7 +765,6 @@ def rasterize_fov_grid(meta, tile_size_um, min_cells_per_fov=0,
 
 # ============================================================================
 # Layer name parsing
-# Source: 02_transformation.ipynb, cell 48 (line 171)
 # ============================================================================
 
 def parse_layer(layer):

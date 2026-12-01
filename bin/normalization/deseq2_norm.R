@@ -16,18 +16,17 @@ dt <- fread(count_matrix_path, nThread = 4, showProgress = TRUE)
 cellnames <- dt[[1]]
 dt[[1]] <- NULL
 
-# Convert to sparse matrix (dgCMatrix)
+# Dense matrix, transposed to genes x cells
 counts <- as.matrix(dt)
 rownames(counts) <- as.character(cellnames)
 counts <- t(counts)
-# counts <- Matrix(as.matrix(dt), sparse = TRUE)
 
 rm(dt); gc()
 
 message("Counts loaded: ", paste(dim(counts), collapse = " x "))
 
 # ---- Estimate DESeq2 size factors ----
-# DESeq2 requires dense matrix → use small subset if too large
+# The size factors are estimated on the dense matrix
 if (object.size(counts) > 40e9) {
   message("⚠ Large matrix detected: converting temporarily to dense for DESeq2 normalization.")
 }
@@ -42,9 +41,7 @@ rm(counts); gc()
 # ---- Save outputs ----
 filename <- sub("\\.csv$", "", basename(count_matrix_path))
 
-# Save normalized counts in MatrixMarket format (fast & compact)
-# out_norm <- file.path(output_csv_path, paste0(filename, "_deseq2.mtx"))
-# writeMM(norm_counts, out_norm)
+# Save normalized counts as CSV (cells x genes)
 norm_dense <- as.matrix(norm_counts)
 fwrite(as.data.table(t(norm_dense), keep.rownames = TRUE),
         file.path(output_csv_path, paste0(filename, "_deseq2.csv")))

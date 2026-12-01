@@ -12,28 +12,19 @@ def normalize_with_area(raw_counts, raw_metadata, area_norm):
     :param area_norm: Path to output .csv file. Do not include the name of the file
     :return: None     
     """
-    # Load the .csv files
-    # print("Loading counts")
-    # counts = pd.read_csv(raw_counts, index_col = 0)
-    # print("counts loaded")
+    # Load the metadata; the counts are read in chunks below
     print("Loading metadata")
     meta = pd.read_csv(raw_metadata, index_col = 0)
     print("metadata loaded")
-    # Get the name of the zarr file
+    # Name of the counts file, without its extension
     counts_name = raw_counts.split('/')[-1][:-4]
     # Get the area of each cell
     area = meta['area_um2']
     median = area.median()
     area = area/median
 
-    ###### This is memory intensive ######
-    # norm = counts.div(area, axis = 'rows')
-    # # Save the count matrix to CSV
-    # norm.to_csv(area_norm + '/' + counts_name + '_areaNorm.csv')
-    # area.to_csv(area_norm + '/' + counts_name + '_areaSF.csv')
-
-
-    ##### Do this instead
+    # The counts are divided by the area factor in chunks of 5,000 cells, so
+    # that the matrix is never held in memory as a whole
     out_counts = os.path.join(area_norm, f"{counts_name}_areaNorm.csv")
     out_sf = os.path.join(area_norm, f"{counts_name}_areaSF.csv")
 

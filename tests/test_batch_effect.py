@@ -1,6 +1,7 @@
 """
-Tests of the FOV batch-effect stage: the class gate, the likelihood-ratio
-p-value, the bootstrap, the per-layer evaluation and the layer loop.
+Tests of the FOV (field of view) batch-effect stage: the class gate, the
+likelihood-ratio p-value, the bootstrap, the per-layer evaluation and the
+layer loop.
 
 Everything runs in process on synthetic data, without network access:
 
@@ -681,7 +682,7 @@ def test_checkpoints_are_reused_only_on_the_same_code_version(
                      dtype={'code_version': str})
     assert ck.loc[0, 'code_version'] == 'v-test-2'   # overwritten
 
-    # a checkpoint of the old code, without a version stamp, is not reused
+    # a checkpoint without a version stamp is not reused
     ck.drop(columns=['code_version']).to_csv(
         out_dir / 'checkpoints' / 'synthetic_none_summary.csv', index=False)
     _run_pipeline(monkeypatch, slide, out_dir, nm, version='v-test-2')

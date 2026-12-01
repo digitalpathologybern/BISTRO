@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """
-BISTRO FOV Assignment
-=====================
+BISTRO FOV (field of view) Assignment
+=====================================
 
 Centralized FOV identifier assignment that runs once, immediately
 after readZarr. All downstream processes (SpaNorm, batch effect

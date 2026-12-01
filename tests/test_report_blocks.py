@@ -1,6 +1,6 @@
 """
 Tests of the decision summary for the spatial niche block (block 7) and for
-the per-FOV signal table of block 1.
+the signal table per field of view (FOV) of block 1.
 
 Everything runs in process on small synthetic tables, without network access:
 
@@ -71,7 +71,8 @@ def test_block7_rows_carry_their_class_per_row(tmp_path):
     nmi = rows[rows['quantity'].str.startswith('niche_nmi_region[')]
     assert nmi.iloc[0]['quantity'] == 'niche_nmi_region[none]'
     assert set(rows[rows['quantity'].str.startswith('n_niches[')]['band']) == {'no band'}
-    # the metrics carry the setting in their name and the HVG threshold
+    # the metrics carry the setting in their name and the
+    # HVG (highly variable gene) threshold
     metrics = summary['metrics']
     sel = metrics[metrics['metric'] == 'niche_chaos[l0.8,r0.8]']
     assert len(sel) == len(LAYERS) and set(sel['hvg_fraction']) == {0.75}

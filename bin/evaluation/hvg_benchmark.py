@@ -1,15 +1,15 @@
 #!/usr/bin/env python
 """
-BISTRO HVG Selection Benchmarking
-==================================
+BISTRO HVG (highly variable gene) Selection Benchmarking
+========================================================
 
 Processes a SINGLE (dataset, layer) pair. SLURM / Nextflow handles
 parallelism across all combinations.
 
-Benchmark phases (Section 2.4 / Section 4.8 of the manuscript):
+Benchmark phases (Methods, "HVG benchmarking", of the manuscript):
   Phase 2a  Clustering stability   (bootstrap Leiden ARI)
   Phase 3   HVG vs. random control (ARI advantage over random gene sets)
-  Phase 4a  Spatial coherence      (kNN label coherence in physical space, Eq. 8)
+  Phase 4a  Spatial coherence      (kNN label coherence in physical space)
   Phase 4b  Marker gene AUROC      (Wilcoxon DE top-5 marker discriminability)
 
 Usage
@@ -73,7 +73,6 @@ from data_loader import (
 
 # ============================================================================
 # LOGGING
-# Source: 03_HVG_benchmark.py, line 188
 # ============================================================================
 
 def log(msg: str) -> None:
@@ -83,7 +82,6 @@ def log(msg: str) -> None:
 
 # ============================================================================
 # GENE SELECTION
-# Source: 03_HVG_benchmark.py, lines 286-306
 # ============================================================================
 
 def load_hvg_mask(adata, layer_name: str, fraction: float,
@@ -142,8 +140,6 @@ def compute_pca_embedding(
     Compute PCA embedding on HVG-filtered expression matrix.
 
     Handles NaN values from normalization methods by replacing with 0.
-
-    Source: 03_HVG_benchmark.py, line 331.
     """
     X = get_dense_layer(adata[:, gene_mask], layer_name)
 
@@ -284,9 +280,9 @@ def phase2a_clustering_stability(
 # PHASE 3: HVG vs. RANDOM GENE CONTROL
 # ============================================================================
 
-# Stamped on every Phase 3 result and checkpoint. A result without it came from
-# the earlier protocol, in which the two arms were not clustered on the same
-# cells, and is recomputed rather than reused.
+# Stamped on every Phase 3 result and checkpoint: the two arms (the HVG set
+# and the random gene sets) are clustered on one shared subsample of cells. A
+# result or a checkpoint without this stamp is recomputed.
 PHASE3_PROTOCOL = "shared_subsample_v2"
 PHASE3_MAX_CELLS = 50_000
 
@@ -319,8 +315,8 @@ def phase3_hvg_vs_random(
             p3_state = {}
     if p3_state.get("protocol") != PHASE3_PROTOCOL:
         if p3_state:
-            log("      Phase 3 sub-checkpoint predates the shared-subsample "
-                "protocol, discarded")
+            log("      Phase 3 sub-checkpoint without the stamp of the "
+                "shared-subsample protocol, discarded")
         p3_state = {"protocol": PHASE3_PROTOCOL}
 
     def _save_p3():
@@ -341,8 +337,8 @@ def phase3_hvg_vs_random(
                 if os.path.exists(tmp):
                     os.unlink(tmp)
 
-    # One cell set for both arms. The draw and the random masks after it come
-    # from the same generator as before, so the random arm is unchanged.
+    # One cell set for both arms. The generator draws the cells first and the
+    # random gene masks after them.
     rng_masks = np.random.default_rng(cfg["seed"] + 9999)
     if adata.n_obs > PHASE3_MAX_CELLS:
         cell_idx = rng_masks.choice(adata.n_obs, size=PHASE3_MAX_CELLS,
@@ -371,7 +367,8 @@ def phase3_hvg_vs_random(
     rand_stabs: list[float] = p3_state.get("rand_stabs", [])
     n_done = len(rand_stabs)
 
-    # Advance RNG state to match where we left off
+    # Replay the masks of the repeats already in the checkpoint, so that the
+    # generator is in the state it had after them
     for r in range(n_done):
         _ = random_gene_mask(adata_compute.n_vars, fraction, rng_masks)
 
@@ -598,8 +595,8 @@ def load_checkpoint(path: Path) -> pd.DataFrame | None:
 
 # ============================================================================
 # PHASE-LEVEL CHECKPOINT I/O
-# Saves partial results within a fraction so that phases (2a, 3, 4a, 4b)
-# survive 6-hour wall-time kills without re-running completed phases.
+# Saves partial results within a fraction, so that a task stopped at its time
+# limit resumes without re-running the phases (2a, 3, 4a, 4b) it completed.
 # ============================================================================
  
 def _phase_ckpt_path(ckpt_base: Path, layer_safe: str,
@@ -749,13 +746,13 @@ def run_single_layer(
     completed_fracs: set[float] = set()
     results: list[dict] = []
     if existing_df is not None and len(existing_df) > 0:
-        # Fractions with a Phase 3 from the earlier protocol are redone.
+        # Fractions whose Phase 3 does not carry the protocol stamp are redone.
         protocol = existing_df.get("phase3_protocol",
                                    pd.Series(np.nan, index=existing_df.index))
         stale = (existing_df["hvg_fraction"] < 1.0) & (protocol != PHASE3_PROTOCOL)
         if stale.any():
-            log(f"  Phase 3 predates the shared-subsample protocol for "
-                f"fractions {sorted(existing_df.loc[stale, 'hvg_fraction'])}; "
+            log(f"  Phase 3 carries no stamp of the shared-subsample protocol "
+                f"for fractions {sorted(existing_df.loc[stale, 'hvg_fraction'])}; "
                 f"recomputing them")
             existing_df = existing_df[~stale]
         results = existing_df.to_dict("records")
@@ -805,13 +802,6 @@ def run_single_layer(
                 "transformation": trans, "hvg_fraction": frac,
                 "n_genes_selected": n_selected, "n_genes_total": adata.n_vars,
             }
-
-        # row: dict = {
-        #     "dataset": dataset_name, "technology": technology,
-        #     "layer": layer_name, "normalization": norm,
-        #     "transformation": trans, "hvg_fraction": frac,
-        #     "n_genes_selected": n_selected, "n_genes_total": adata.n_vars,
-        # }
 
         # ---- Precompute PCA -----------------------------------------------
         hvg_pca = None
@@ -983,15 +973,9 @@ def run_single_layer(
         save_checkpoint(results, final_path)
         log(f"Final output: {final_path}")
 
-    # Remove the layer tmp parent ONLY if empty. Never rmtree it: a sibling
-    # fraction of the same layer may be running concurrently and still owns
-    # its frac{f}/ subdir below this path.
-    #if tmp_base.exists():
-    #    try:
-    #        tmp_base.rmdir()
-    #        log(f"  Cleaned up empty tmp dir: {tmp_base}")
-    #    except OSError:
-    #        pass  # other fractions still have subdirs here
+    # The layer tmp parent is left in place: another fraction of the same
+    # layer may be running at the same time and owns its frac{f}/ subdir below
+    # that path.
 
 
 # ============================================================================

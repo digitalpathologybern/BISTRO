@@ -1,16 +1,20 @@
 #!/usr/bin/env python
 """
-Build a per-cell native FOV map from a vendor transcripts table.
+Build a per-cell native FOV (field of view) map from a vendor transcripts
+table.
 
 Xenium reports its tile identity per transcript as `fov_name` (analysis software
 1.4 onward), not in the cell table. This assigns each cell its modal tile and
 emits an integer `fov` ordered row-major over the vendor's tile labels, in which
 the letters are the row (y) and the number the column (x): AC13 is row AC,
-column 13. Measured tile positions are used only to check that convention.
+column 13, and an integer `fov_perp` ordered column-major over the same
+labels. Measured tile positions are used only to check that convention.
 
 Outputs:
-  <out>.csv    cell_id, fov, fov_name
-  <out>.json   fov_name -> fov mapping, ordering rule, straddling fraction
+  <out>.csv    cell_id, fov, fov_perp, fov_name
+  <out>.json   fov_name -> fov and fov_name -> fov_perp mappings, the two
+               ordering rules, the agreement of labels and positions, the
+               straddling fraction
 
 Usage:
   python make_fov_map.py --transcripts transcripts.parquet --output fov_map

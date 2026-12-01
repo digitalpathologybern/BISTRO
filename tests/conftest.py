@@ -11,7 +11,9 @@ for sub in ("utils", os.path.join("bin", "evaluation"), os.path.join("bin", "rep
     if path not in sys.path:
         sys.path.insert(0, path)
 
-# One BLAS thread: the fits are tiny and the login nodes are shared.
+# One BLAS thread: the fits are tiny. The defaults below take effect only
+# when numpy is not imported yet; otherwise set the variables in the shell
+# (see "Running the tests" in the README).
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(var, "1")
 os.environ.setdefault("MPLBACKEND", "Agg")

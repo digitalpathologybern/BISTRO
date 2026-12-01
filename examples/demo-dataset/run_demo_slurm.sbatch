@@ -12,6 +12,17 @@
 #     tail -f <repo>/examples/demo-dataset/demo_slurm-<jobid>.out
 #
 # Off-cluster, use run_demo.sh instead -- it needs no scheduler and no modules.
+#
+# Two environment variables are required and have no default. Export them
+# before sbatch, which hands the environment of the submitting shell to the
+# job:
+#     BISTRO_HPC_WORKSPACE  the workspace whose Workspace module is loaded
+#                           (several names separated by spaces are loaded in
+#                           the order given)
+#     BISTRO_R_LIBS         the R library that holds the BISTRO packages,
+#                           exported as R_LIBS_USER
+# The partition, the module names and versions and the conda environment
+# (py311) are those of this cluster.
 # ============================================================================
 #SBATCH --job-name=bistro-demo
 #SBATCH --partition=epyc2
@@ -25,6 +36,17 @@
 # --nodes is mandatory whenever --mem is given on this cluster.
 
 set -euo pipefail
+
+: "${BISTRO_HPC_WORKSPACE:?set BISTRO_HPC_WORKSPACE to the workspace whose Workspace module is loaded}"
+: "${BISTRO_R_LIBS:?set BISTRO_R_LIBS to the R library that holds the BISTRO packages}"
+
+# Load the Workspace module of every workspace named in BISTRO_HPC_WORKSPACE.
+load_workspace() {
+    local ws
+    for ws in ${BISTRO_HPC_WORKSPACE}; do
+        HPC_WORKSPACE="${ws}" module load Workspace
+    done
+}
 
 # --- Locate the repository --------------------------------------------------
 # SLURM copies the script, so BASH_SOURCE is unreliable; use the submission
@@ -60,7 +82,7 @@ echo "============================================================"
 echo
 echo "==> [1/4] Generating the simulated dataset"
 (
-    HPC_WORKSPACE=igmp_slide_workspace module load Workspace
+    load_workspace
     module load Anaconda3
     eval "$(conda shell.bash hook)"
     source activate py311
@@ -71,11 +93,10 @@ echo "==> [1/4] Generating the simulated dataset"
 echo
 echo "==> [2/4] Building the InSituType reference"
 (
-    HPC_WORKSPACE=igmp_slide_workspace module load Workspace
-    HPC_WORKSPACE=igmp_dp_workspace module load Workspace
+    load_workspace
     module load GCCcore/12.3.0
     module load R/4.4.2-gfbf-2024a
-    export R_LIBS_USER="/storage/research/igmp_dp_workspace/carreno_jose/R/x86_64-pc-linux-gnu-library/4.4"
+    export R_LIBS_USER="${BISTRO_R_LIBS}"
     Rscript "${DEMO_DIR}/make_demo_reference.R" \
         "${DEMO_DIR}/demo_reference_profiles.csv" \
         "${DEMO_DIR}/demo_reference.RData"
@@ -100,7 +121,7 @@ nextflow run "${REPO_DIR}/run_BISTRO.nf" \
 echo
 echo "==> [4/4] Verifying outputs against the ground truth"
 (
-    HPC_WORKSPACE=igmp_slide_workspace module load Workspace
+    load_workspace
     module load Anaconda3
     eval "$(conda shell.bash hook)"
     source activate py311

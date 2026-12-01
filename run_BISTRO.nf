@@ -1,7 +1,8 @@
 nextflow.enable.dsl = 2
 
 // ============================================================================
-// EXISTING PROCESSES (unchanged)
+// PREPROCESSING, NORMALIZATION, HVG SELECTION AND ANNOTATION PROCESSES
+// HVG: highly variable gene. FOV: field of view.
 // ============================================================================
 
 // 1. Read the filtered.zarr and save a temporary .csv with the cellxgene expression
@@ -721,10 +722,10 @@ process cell_type_to_colormap {
 
 
 // ============================================================================
-// NEW EVALUATION PROCESSES
+// EVALUATION AND REPORT PROCESSES
 // ============================================================================
 
-// 10. FOV Batch Effect Evaluation (Section 2.2)
+// 10. FOV Batch Effect Evaluation
 //     Runs AFTER all normalizations are complete.
 //     Assigns each normalization layer to its response class, fits OLS and
 //     MELM on the fitted classes, and outputs the summary CSV (one row per
@@ -818,7 +819,7 @@ process batch_effect_evaluation {
     """
 }
 
-// 11. Transformation / Variance Stabilization Analysis (Section 2.3)
+// 11. Transformation / Variance Stabilization Analysis
 //     Runs AFTER all normalizations are complete.
 //     Applies transformations, computes mean-variance, PCA, binned CV,
 //     PC1 correlation for each normalization-transformation combination.
@@ -866,7 +867,7 @@ process transformation_analysis {
     """
 }
 
-// 12. HVG Selection Benchmark (Section 2.4)
+// 12. HVG Selection Benchmark
 //     Runs PER LAYER after HVG selection is complete.
 //     Evaluates clustering stability, HVG vs random, spatial coherence, AUROC.
 //     Parallelized across layers by Nextflow.
@@ -926,7 +927,7 @@ process hvg_benchmark {
     """
 }
 
-// 13. Cell Type Annotation Agreement (Section 2.4, Figure 4D)
+// 13. Cell Type Annotation Agreement
 //     Runs AFTER InSituType annotation is complete.
 //     Computes pairwise ARI between normalization methods.
 process annotation_agreement {
@@ -1092,11 +1093,10 @@ params.allow_no_background = params.containsKey('allow_no_background') ? params.
 params.skip_annotation = params.containsKey('skip_annotation') ? params.skip_annotation : false
 params.skip_pathway    = params.containsKey('skip_pathway')    ? params.skip_pathway    : false
 params.skip_hvg_bench  = params.containsKey('skip_hvg_bench')  ? params.skip_hvg_bench  : false
-// The batch-effect evaluation can be left out, for a run whose batch-effect
-// analysis is computed afterwards as a pass of its own on the published
-// normalization layers. The report then marks that stage, its section and
-// the decision blocks that depend on it as skipped by configuration, and
-// reads no batch-effect file an earlier configuration left in the run folder.
+// skip_batch_effect = true leaves the batch-effect evaluation out of the run
+// (default false). The report then marks that stage, its section and the
+// decision blocks that depend on it as skipped by configuration, and reads
+// no batch-effect file an earlier configuration left in the run folder.
 params.skip_batch_effect = params.containsKey('skip_batch_effect') ? params.skip_batch_effect : false
 // Optional FOV order file of the batch-effect evaluation (CSV with the columns
 // fov and order); empty: the FOV index is the rank of the FOV identifier.
@@ -1133,7 +1133,7 @@ params.fovSignals = params.containsKey('fovSignals') ? params.fovSignals : [enab
 
 workflow {
 
-    // ---- Parameters (existing) ----
+    // ---- Parameters ----
     outputNorm      = params.outputNorm
     outputPlots     = params.outputPlots
     outputTrans     = params.outputTrans
@@ -1149,7 +1149,6 @@ workflow {
     technology      = params.technology
     heAlignmentPath = params.heAlignmentPath
     pixelSize       = params.pixelSize
-    // rasterize_image is removed (handled by assignFOV)
 
     // ---- Parameters (evaluation) ----
     outputEval          = params.outputEval
@@ -1208,7 +1207,8 @@ workflow {
         log.info "Per-FOV signal diagnostic: on"
     }
 
-    // ---- Reference annotation for the HVG benchmark (Phase 4b) ----
+    // ---- Reference annotation for the HVG benchmark (its marker-gene AUROC,
+    //      phase 4b of bin/evaluation/hvg_benchmark.py) ----
     // hvg_benchmark needs a set of reference cell-type labels. By default these
     // come from the InSituType run on the "none" normalization at 100% HVG,
     // which only exists when the annotation step runs. Setting
@@ -1465,7 +1465,9 @@ workflow {
     }
 
     // ========================================================================
-    // STEP 7: GSVA (uncomment to enable)
+    // STEP 7: GSVA (uncomment to enable; bin/plotters/gsva_plot.R reads its
+    //         gene-set table from the environment variable
+    //         BISTRO_GSVA_GENE_SETS)
     // ========================================================================
     //_ = gsva_analysis(selectedHVGCSV.flatMap(), allNormDataCSVChannel.collect(), outputPlots)
 
