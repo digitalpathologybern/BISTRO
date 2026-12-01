@@ -121,7 +121,7 @@ Headline numbers from that run:
 | Drift slope per FOV | −0.02331 | −0.02129 |
 | Drift correlation | r = −0.519 | r = −0.503 |
 | Cell types | 5 | ARI = 1.000 |
-| Marker genes in the top 25 % of highly variable genes (HVG) | 40 planted | 26 recovered, 10 expected by chance (p = 1.2 × 10⁻⁹) |
+| Marker genes in the top 25 % of highly variable genes (HVG) | 40 planted | 40 recovered, 10 expected by chance (p = 5.0 × 10⁻³³) |
 | Mean-variance slope, raw counts | NB, θ = 10 | 1.288 (→ −0.031 under log(x+0.5)) |
 | LRT for the FOV effect | n/a | p ≈ 0, ΔBIC = 1620.1 |
 | End-to-end bias shift over the 16 FOVs | n/a | 37.6 % |
