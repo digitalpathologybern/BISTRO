@@ -2664,7 +2664,11 @@ def _block_variance(metrics, inputs, ref, version, bands):
     fig.colorbar(im, ax=axes, shrink=0.8, label='binned CV (lower = more stable)')
 
     html = (
-        f'<p>The lowest binned coefficient of variation on this dataset is '
+        f'<p>The binned CV of a combination uses only the genes with a positive '
+        f'mean and a positive variance under it; under log(x+c) with c below 1 '
+        f'and for SpaNorm-pearson these are often a small minority of the genes, '
+        f'so those values are not comparable with the others. '
+        f'The lowest binned coefficient of variation on this dataset is '
         f'<b>{_fmt(float(overall["value"]))}</b> for <b>{overall["layer"]}</b> '
         f'with <b>{overall["transformation"]}</b>. Across the normalizations '
         f'where each family was evaluated, the family with the lowest median '

@@ -34,7 +34,10 @@ named in the config:
     │   ├── *_fov_signals.csv            # only with fovSignals.enabled = true under -profile full:
     │   ├── *_signal_drift_summary.csv   #   per-FOV signal table, one row per signal (FOV effect, drift,
     │   └── *_signal_intercepts.csv      #   correlation with library size), per-FOV series of each signal
-    ├── transformation/                  # mean-variance, PC1 (first principal component) correlation, transform summary
+    ├── transformation/                  # mean-variance, PC1 (first principal component) correlation, transform summary;
+    │                                    #   slope, Spearman, LOWESS (locally weighted scatterplot smoothing) and binned CV
+    │                                    #   (coefficient of variation) use the genes with a positive mean and a positive
+    │                                    #   variance under the combination
     ├── hvg_benchmark/                   # per layer and fraction: clustering stability, coherence, AUROC
     ├── annotation_agreement/            # pairwise ARI between normalizations
     └── niche/                           # per layer and setting: niche labels, enrichment and count tables;
