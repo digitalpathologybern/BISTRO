@@ -32,9 +32,9 @@ with_optional <- "--optional" %in% args
 
 # ---- Dependency sets -------------------------------------------------------
 # The packages attached with library() by the scripts that run_BISTRO.nf
-# invokes, and four of their own dependencies listed by name (sctransform,
-# RColorBrewer, limma, scuttle). Version numbers are the ones used for the
-# manuscript.
+# invokes, four of their own dependencies listed by name (sctransform,
+# RColorBrewer, limma, scuttle) and reshape2 for the GSVA (gene set variation
+# analysis) step. Version numbers are the ones used for the manuscript.
 
 cran_pkgs <- c(
     "data.table",   # 1.18.2.1
