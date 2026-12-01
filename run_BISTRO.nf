@@ -738,7 +738,7 @@ process cell_type_to_colormap {
 //     Per-layer checkpoints live in the published folder and are reused only
 //     when their code_version matches the running code. To recompute the
 //     step on new code, move the published evaluation/batch_effect/ folder
-//     aside and set restore_published = false (README, Resuming / caching).
+//     aside and set restore_published = false (docs/usage.md, Resuming).
 //     With a non-empty fovSignalArgs (the per-FOV quality-control signal
 //     diagnostic, resolved in the workflow body) the step also fits each
 //     configured signal and writes the signal tables to the same folder.
@@ -1105,6 +1105,10 @@ params.skip_batch_effect = params.containsKey('skip_batch_effect') ? params.skip
 // Optional FOV order file of the batch-effect evaluation (CSV with the columns
 // fov and order); empty: the FOV index is the rank of the FOV identifier.
 params.fovOrderPath = params.containsKey('fovOrderPath') ? params.fovOrderPath : ''
+// Optional design columns of the batch-effect model (obs column the FOVs are
+// nested in; obs column used as the fixed effect); empty: not used.
+params.vc_column           = params.containsKey('vc_column')           ? params.vc_column           : ''
+params.fixed_effect_column = params.containsKey('fixed_effect_column') ? params.fixed_effect_column : ''
 
 // Spatial niche identification (BANKSY) on every normalization layer, after
 // the HVG selection. The profiles of nextflow.config set skip_niche (diagnose:
@@ -1149,7 +1153,6 @@ workflow {
     color_list      = params.color_list
     zarrFile        = file(params.zarrFile)
     separate_fovs   = params.separate_fovs
-    add_global      = params.add_global
     technology      = params.technology
     heAlignmentPath = params.heAlignmentPath
     pixelSize       = params.pixelSize
