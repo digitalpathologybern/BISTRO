@@ -5,6 +5,12 @@ runs the BISTRO pipeline on one machine in minutes (every stage except the
 pathway analysis, which `demo.config` switches off), with **no access to the
 manuscript data required**.
 
+Short names in this README: ARI, adjusted Rand index; NMI, normalized mutual
+information; LRT, likelihood-ratio test; BIC, Bayesian information criterion
+(ΔBIC, the BIC of the model without the field-of-view effect minus that of
+the model with it); NB, negative binomial; REML, restricted maximum
+likelihood; CI, confidence interval; HPC, high-performance computing.
+
 It serves two purposes:
 
 1. **A runnable demo**: proves the installation works end to end.
@@ -30,11 +36,12 @@ conda activate bistro          # installed from ../../envs/requirements-lock.txt
 bash run_demo.sh
 ```
 
-`run_demo.sh` does three things: generates the simulated inputs, converts the
-reference profiles into the `.RData` InSituType expects, and runs the pipeline
+`run_demo.sh` does four things: generates the simulated inputs, converts the
+reference profiles into the `.RData` InSituType expects, runs the pipeline
 with `demo.config` under `-profile full`, the configuration in which the
 quality-control signal diagnostic per field of view (FOV) that `demo.config`
-enables is honoured.
+enables is honoured, and verifies the outputs against the ground truth (see
+[Verifying a run](#verifying-a-run)).
 
 To regenerate only the data:
 
@@ -115,14 +122,15 @@ Headline numbers from that run:
 | Drift correlation | r = −0.519 | r = −0.503 |
 | Cell types | 5 | ARI = 1.000 |
 | Marker genes in the top 25 % of highly variable genes (HVG) | 40 planted | 26 recovered, 10 expected by chance (p = 1.2 × 10⁻⁹) |
-| Mean–variance slope, raw counts | NB, θ = 10 | 1.288 (→ −0.031 under log(x+0.5)) |
+| Mean-variance slope, raw counts | NB, θ = 10 | 1.288 (→ −0.031 under log(x+0.5)) |
 | LRT for the FOV effect | n/a | p ≈ 0, ΔBIC = 1620.1 |
 | End-to-end bias shift over the 16 FOVs | n/a | 37.6 % |
 | Intensity column carrying 0.5 `u_f` | shares the FOV effect | cross-signal r = 0.981 with the library-size intercepts, LRT p = 1.4 × 10⁻⁵¹ |
 | Niches of the `none` layer (λ = 0.8, resolution 0.8) | 3 tissue regions | 9 niches, NMI with the regions 0.514 |
 
-Exact values will shift slightly with BLAS threading and package versions;
-the checks are written to tolerate that.
+Exact values will shift slightly with the threading of the linear algebra
+library (BLAS) and with package versions; the checks are written to tolerate
+that.
 
 ---
 
@@ -177,7 +185,7 @@ mu_ig   = s_i · exp(beta[k(i), g] + gamma[t(i), g])
 y_ig    ~ NB(mean = mu_ig, dispersion = theta)
 ```
 
-which reproduces the `Var = mu + mu²/theta` mean–variance relationship that the
+which reproduces the `Var = mu + mu²/theta` mean-variance relationship that the
 transformation analysis is built to characterise, at a realistic ~40 % zero
 fraction.
 
@@ -215,7 +223,7 @@ recover.
 | End-to-end bias shift | none (a formula) | `bias_shift_pct` of the `none` layer equals 100 (exp(15 × abs(`drift_slope`)) − 1): the fitted difference between the last and the first of the 16 FOVs |
 | Cell types | `obs['true_cell_type']` in the zarr | `annotation/1.0_HVG_none_annotation.csv`; labels are recovered only up to a permutation, so score with adjusted Rand index, not accuracy |
 | Marker genes | `hvg.all_marker_genes` | the `none` column of `hvg/top_0.25_selected_hvg_per_method.csv` should be enriched for them relative to chance |
-| Mean–variance behaviour | `nb_dispersion_theta` | the raw log–log slope in `evaluation/transformation/BISTRO-Demo_transformation_summary.csv` should sit near 1–2 (Poisson to NB) and fall towards 0 under variance-stabilising transformations |
+| Mean-variance behaviour | `nb_dispersion_theta` | the raw log-log slope in `evaluation/transformation/BISTRO-Demo_transformation_summary.csv` should sit between 1 and 2 (Poisson to NB) and fall towards 0 under variance-stabilising transformations |
 
 **On τ².** The mixed-effects estimate is not expected to match
 `realised_var_u_fov` exactly. It is a REML estimate from 16 groups, so it is
@@ -264,7 +272,7 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 | `n_boot_ci` | 20 | 200 |
 | `skip_pathway` | `true` | `false` |
 | `fovSignals` | enabled, `mean_dapi` as the intensity column, `unassigned_transcript_fraction` for the assignment fraction | off |
-| niche grid | the workflow defaults (λ 0, 0.2, 0.8; resolutions 0.5, 0.8, 1.0), 2 CPUs and 4 GB per layer | the same grid, 4 CPUs and 64 GB per layer |
+| niche grid | the workflow defaults (λ 0, 0.2, 0.8; resolutions 0.5, 0.8, 1.0), 2 CPUs and 4 GB per layer | the same grid, 4 CPUs and 64 GB per layer as requested in the process; 8 CPUs in eleven sample configs, 96 GB in one |
 | `restore_published` | `false` | `true`, the workflow default, in the sample configs; the benchmark runs were launched with `false` (see [Launch settings](../../README.md#launch-settings)) |
 | executor | `local` | `slurm` |
 

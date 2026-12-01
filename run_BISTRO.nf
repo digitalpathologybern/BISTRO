@@ -482,6 +482,10 @@ process hvg_upset_plot {
 //     regions and the NMI between niche and FOV within regions. The per-cell
 //     region table is the same for every layer and is published by the task
 //     of the raw-count layer.
+//     The resources of a task are set here: a generic cpus, memory or time
+//     setting of a dataset config does not replace them, a
+//     withName: 'niche_identification' selector does (the sample configs of
+//     the eleven largest slides request 8 CPUs that way).
 process niche_identification {
     label 'python_process'
     cpus 4

@@ -83,15 +83,18 @@ github_optional <- c(
     scGSVA = "guokai8/scGSVA@82959f4a0c693e5689b5db9bb34cc05d77fb66da"
 )
 
-# Auxiliary scripts in bin/ that the pipeline does NOT invoke
+# Besides the script of the GSVA step (bin/plotters/gsva_plot.R), five R
+# scripts in bin/ are NOT invoked by the pipeline. Three of them
 # (reduce_dimensions.R, do_clustering_banksy.R, do_clustering_lou_lei.R)
 # additionally need Banksy, clustree, scatterpie, SeuratWrappers and
-# SpatialPCA. They are deliberately not installed here.
+# SpatialPCA. These packages are deliberately not installed here, and
+# R_packages_installed.csv does not list them, so install_R_packages_pinned.R
+# does not install them either. bin/plotters/dims_plot.R needs Seurat and
+# ggplot2 only.
 #
-# bin/normalization/scran_norm_unoptimized.R, which the pipeline does not
-# invoke either, needs peakRAM, a GitHub package. It is not installed here:
-# R_packages_installed.csv records its commit and install_R_packages_pinned.R
-# installs it.
+# bin/normalization/scran_norm_unoptimized.R, the fifth, needs peakRAM, a
+# GitHub package. It is not installed here: R_packages_installed.csv records
+# its commit and install_R_packages_pinned.R installs it.
 
 
 # ---- Helpers ---------------------------------------------------------------

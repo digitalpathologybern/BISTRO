@@ -62,7 +62,8 @@ least squares; MELM, mixed-effects linear model; LRT, likelihood-ratio test;
 BIC, Bayesian information criterion; ARI, adjusted Rand index; NMI,
 normalized mutual information; AUROC, area under the receiver operating
 characteristic curve; GSVA, gene set variation analysis; QC, quality control;
-TMA, tissue microarray.
+TMA, tissue microarray; REML, restricted maximum likelihood; τ², the variance
+of the FOV random intercepts of the mixed-effects model.
 
 Normalizations evaluated: `none`, `cpm`, `cp10k`, `cp100`, `tmm`, `scran`,
 `deseq2`, `areaNorm`, `scTransform`, `spanorm-logpac`, `spanorm-pearson`.
@@ -90,17 +91,17 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 ├── sample_configs/            # One .config per dataset
 │   └── fov_order/             # FOV order tables of two CosMx slides (fovOrderPath)
 ├── bin/
-│   ├── preprocessing/         # FOV assignment (assign_fov.py), Xenium FOV map (make_fov_map.py)
-│   ├── normalization/         # The 11 normalization layers (R + Python)
+│   ├── preprocessing/         # FOV assignment (assign_fov.py); make_fov_map.py builds a Xenium FOV map and is run by hand
+│   ├── normalization/         # The 11 normalization layers (R + Python); scran_norm_unoptimized.R is not called by the workflow
 │   ├── annotation/            # InSituType (R), control features of the store
 │   ├── evaluation/            # Batch effect, transformation, HVG benchmark, annotation agreement, spatial niches
-│   ├── plotters/              # UpSet, pathway, GSVA, colormaps
+│   ├── plotters/              # UpSet, pathway, colormaps; gsva_plot.R (GSVA, call commented out in the workflow) and dims_plot.R are not called
 │   ├── report/                # HTML report generator, decision summary, decision_bands.json
 │   ├── find_hvg.py
 │   ├── save_expression_matrix.py
-│   ├── reduce_dimensions.R
-│   ├── do_clustering_banksy.R
-│   └── do_clustering_lou_lei.R
+│   ├── reduce_dimensions.R           # not called by the workflow
+│   ├── do_clustering_banksy.R        # not called by the workflow
+│   └── do_clustering_lou_lei.R       # not called by the workflow
 ├── utils/
 │   ├── data_loader.py         # SpatialData I/O, layers, FOV merging, tissue annotations
 │   └── helpers.py             # Stats helpers, FOV rasterization, layer-name parsing
@@ -108,7 +109,10 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 │   ├── requirements-lock.txt         # Exact pins, the install path
 │   ├── environment.yml               # Readable list of direct dependencies
 │   ├── install_R_packages.R          # R dependency installer and checker
-│   └── R_packages.csv                # All 371 R installations (345 packages), provenance only
+│   ├── install_R_packages_pinned.R   # Installs the R packages of R_packages_installed.csv at the listed versions
+│   ├── R_packages_installed.csv      # The 345 R packages of the manuscript environment: version, source, commit
+│   ├── R_packages.csv                # All 371 R installations (345 packages), provenance only
+│   └── python_packages.csv           # All 447 Python distributions of the manuscript environment, provenance only
 ├── reference/
 │   └── benchmark_reference_<date>.csv   # benchmark values for the report's decision summary (+ .json sidecar)
 ├── examples/
@@ -127,6 +131,15 @@ All spatial coordinates are in **micrometers (µm)** throughout the pipeline.
 ├── .gitignore
 └── README.md
 ```
+
+`run_BISTRO.nf` calls every script of `bin/` except seven. No process uses
+`reduce_dimensions.R`, `do_clustering_banksy.R`, `do_clustering_lou_lei.R`,
+`normalization/scran_norm_unoptimized.R` and `plotters/dims_plot.R`; the first
+three need R packages that neither installer of `envs/` installs (Banksy,
+clustree, scatterpie, SeuratWrappers and SpatialPCA). `plotters/gsva_plot.R`
+belongs to the process `gsva_analysis`, whose call is commented out in the
+workflow. `preprocessing/make_fov_map.py` is run by hand before a run (see
+[FOV assignment](#fov-assignment)).
 
 ---
 
@@ -268,15 +281,20 @@ Memory is the binding constraint, and it scales with cells × genes:
 
 | Workload | Cores | Memory | Disk |
 |---|---|---|---|
-| **Demo** (2,000 cells × 200 genes) | 2–4 | **8 GB** is ample; measured peak 2.4 to 2.7 GiB | ~200 MB |
-| Small panel (~10⁵ cells × 300–1,000 genes) | 4–8 | 32–64 GB | ~50 GB |
-| Manuscript datasets (up to ~10⁶ cells × 18,000 genes) | 6+ | **256 GB**, and **768 GB** for scran and SpaNorm | 100–400 GB per dataset |
+| **Demo** (2,000 cells × 200 genes) | 2 to 4 | **8 GB** is ample; measured peak 2.4 to 2.7 GiB | ~200 MB |
+| Small panel (~10⁵ cells × 300 to 1,000 genes) | 4 to 8 | 32 to 64 GB | ~50 GB |
+| Manuscript datasets (up to ~730,000 cells and ~9,700 genes after quality control) | 8 or more; a task requests 1 to 8 | **256 or 512 GB** for most steps, and **768 GB** for scran and SpaNorm | 100 to 400 GB per dataset |
 
 The demo runs comfortably on any modern laptop. The manuscript datasets do
-not: they were run on an HPC cluster, and the memory figures above are the
-values requested in [`sample_configs/`](sample_configs/). Normalized matrices
-are written as dense CSV, which is what drives the disk figures. A single
-18k-plex layer is 20–32 GB.
+not: they were run on an HPC cluster, and the core and memory figures above
+are what a run of a configuration in [`sample_configs/`](sample_configs/)
+requests per step: 2 cores by default, 6 for scran and SpaNorm, 2 or 4 for
+the HVG benchmark, 8 for the spatial niche step in eleven configurations and
+4 in the others, and 1 for two small tasks (`control_features` and
+`niche_pairwise_ari`). The 4 cores of the niche step and the 1 core of the two
+small tasks are the requests written in `run_BISTRO.nf`; the configurations
+set every other figure. Normalized matrices are written as dense CSV, which
+is what drives the disk figures. A single 18k-plex layer is 20 to 32 GB.
 
 ---
 
@@ -465,7 +483,7 @@ Results land in `examples/demo-dataset/demo_output/`:
 | `hvg/` | per-method HVG tables and selections |
 | `annotation/` | InSituType calls per normalization |
 | `evaluation/batch_effect/` | per layer: response class and fit status, τ², FOV variance share, LRT, ΔBIC, drift statistics; the per-FOV signal tables |
-| `evaluation/transformation/` | mean–variance slopes |
+| `evaluation/transformation/` | mean-variance slopes |
 | `evaluation/hvg_benchmark/` | clustering stability, coherence, AUROC |
 | `evaluation/annotation_agreement/` | pairwise ARI between normalizations |
 | `evaluation/niche/` | BANKSY niches per normalization and setting, with their diagnostics |
@@ -498,8 +516,8 @@ summary. A correct run reports **24 passed, 0 failed**:
   24 passed, 0 failed, 4 informational, 0 skipped
 ```
 
-Exact numbers shift slightly with BLAS threading and package versions; the
-checks are written to tolerate that.
+Exact numbers shift slightly with the threading of the linear algebra library
+(BLAS) and with package versions; the checks are written to tolerate that.
 
 ### Why the ground truth matters
 
@@ -528,9 +546,9 @@ Every dataset needs three files (four with a GeoJSON annotation):
 | File | Required | Purpose |
 |---|---|---|
 | `filtered.zarr` | yes | QC'd expression + cell metadata (schema below) |
-| scRNA-seq reference | if `skip_annotation = false` | InSituType cell-type calling |
+| scRNA-seq (single-cell RNA sequencing) reference | if `skip_annotation = false` | InSituType cell-type calling |
 | tissue annotation | yes | fixed effect in the batch-effect model |
-| H&E alignment matrix | only with a GeoJSON annotation | maps H&E pixels to image pixels |
+| H&E (hematoxylin and eosin) alignment matrix | only with a GeoJSON annotation | maps H&E pixels to image pixels |
 
 `examples/demo-dataset/make_demo_dataset.py` is a working, runnable
 implementation of everything below. When this document and that script
@@ -892,8 +910,10 @@ mean over regions of the largest log2 enrichment), the spatial continuity
 between niche and FOV within regions that span at least two FOVs. The step
 needs `x_global_um` and `y_global_um` in the metadata and the pybanksy
 package. Its resources are requested in `run_BISTRO.nf` (4 CPUs, 64 GB and
-6 hours per layer); override them with `withName: 'niche_identification'` in
-the `process` block of your config.
+6 hours per layer). A generic `cpus`, `memory` or `time` setting of a config
+does not replace them; a `withName: 'niche_identification'` selector in the
+`process` block does. Eleven sample configurations request 8 CPUs per layer
+in this way (see [The 22 configurations](#the-22-configurations)).
 
 ### Negative controls and the InSituType background
 
@@ -1101,8 +1121,9 @@ made and have to be dealt with on any other system:
   (ten colours) serves for up to nine cell types.
 
 **3. Size the resources.** The `process` block memory in the sample configs is
-set for datasets of up to ~10⁶ cells × 18,000 genes. For a smaller panel,
-reduce it; see the table under [Hardware](#hardware).
+set for datasets of up to ~730,000 cells and ~9,700 genes after quality
+control. For a smaller panel, reduce it; see the table under
+[Hardware](#hardware).
 
 **4. Run.** For a new dataset, start with the `diagnose` profile; `full`
 adds the HVG benchmark and the spatial niche step, the configuration of the
@@ -1150,8 +1171,11 @@ precedence.
 The unit tests in [`tests/`](tests/) cover the batch-effect evaluation, the
 per-FOV signal diagnostic, the niche identification and the decision summary.
 They run in process on synthetic data, without network access, and need
-`pytest` in the BISTRO Python environment (a test dependency: it is not in
-`envs/requirements-lock.txt`). From the repository root:
+`pytest` in the BISTRO Python environment. pytest is a test dependency and is
+not in `envs/requirements-lock.txt`, so the install steps above do not provide
+it: add it with `pip install pytest`. The environment of the manuscript holds
+pytest 9.0.2, recorded in `envs/python_packages.csv`. From the repository
+root:
 
 ```bash
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests
@@ -1160,7 +1184,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q t
 Set the three thread variables in the shell, as above. The fits of the tests
 are small, and without the limit every linear-algebra call opens one thread
 per core, which makes the suite many times slower on a machine with many
-cores. With one thread the suite takes one to two minutes.
+cores. With one thread the suite of 77 tests takes one to two minutes.
 
 ### Common problems
 
@@ -1191,14 +1215,14 @@ sub-directory names declared in the config:
 │   └── *_areaSF.csv, *_cpmSF.csv, …     # size factors (where applicable)
 ├── hvg/                                 # per-layer HVG tables + top-fraction selections
 ├── annotation/                          # InSituType cell-type calls per HVG fraction, with the inputs of each call
-├── pathway/                             # GO / MSigDB enrichments on HVGs
+├── pathway/                             # GO (Gene Ontology) / MSigDB enrichments on HVGs
 ├── plots/                               # UpSet, pathway, GSVA, spatial plots
 └── evaluation/
     ├── batch_effect/                    # per-layer summary (class, status, OLS + MELM), random intercepts, FOV summary
     │   ├── *_fov_signals.csv            # only with fovSignals.enabled = true under -profile full:
     │   ├── *_signal_drift_summary.csv   #   per-FOV signal table, one row per signal (FOV effect, drift,
     │   └── *_signal_intercepts.csv      #   correlation with library size), per-FOV series of each signal
-    ├── transformation/                  # mean–variance, PC1 correlation, transform summary
+    ├── transformation/                  # mean-variance, PC1 (first principal component) correlation, transform summary
     ├── hvg_benchmark/                   # per-layer × per-fraction clustering / coherence / AUROC
     ├── annotation_agreement/            # pairwise ARI between normalizations
     └── niche/                           # per layer and setting: niche labels, enrichment and count tables;
@@ -1348,7 +1372,7 @@ Every stochastic step that changes a result has a fixed seed:
 | scTransform (its subsample of 5,000 cells) | `bin/normalization/scTransform_norm.R` | the `seed.use` default of Seurat's `SCTransform`, 1448145 |
 | Bootstrap interval of the FOV variance | `bin/evaluation/batch_effect.py`, `utils/helpers.py` | 42; draw b uses 42 + b |
 | Subsample of 50,000 cells of the batch-effect cell overview | `bin/evaluation/batch_effect.py` | 42 |
-| HVG benchmark (PCA, neighbours, Leiden, bootstraps, random gene sets, repeats) | `bin/evaluation/hvg_benchmark.py` | `hvg_seed` (42 in every config); bootstrap b uses `hvg_seed` + b, the random gene sets `hvg_seed` + 9999, repeat r `hvg_seed` + r |
+| HVG benchmark (principal component analysis (PCA), neighbours, Leiden, bootstraps, random gene sets, repeats) | `bin/evaluation/hvg_benchmark.py` | `hvg_seed` (42 in every config); bootstrap b uses `hvg_seed` + b, the random gene sets `hvg_seed` + 9999, repeat r `hvg_seed` + r |
 | Spatial niches (PCA, Leiden) | `bin/evaluation/niche_identification.py` | `niche_seed` (1234); replicate i uses `niche_seed` + i |
 | Subsamples and jitter of the report | `bin/report/generate_report.py`, `utils/helpers.py` | 0 |
 | Demo dataset | `examples/demo-dataset/make_demo_dataset.py` | 42; the per-FOV signal columns 43 |
@@ -1372,7 +1396,7 @@ default, sets `set.seed(123)`.
 | `cosmx-normalLiver-1k.config` | CosMx-NormalLiver-1k | CosMx | 1k | Liver (normal) |
 | `cosmx-normalPancreas-18k.config` | CosMx-Pancreas-18k | CosMx | 18k | Pancreas |
 | `cosmx-normalPrefrontalCortex.config` | CosMx-PrefrontallCortex-6k | CosMx | 6k | Prefrontal cortex |
-| `TMA_1404.config` | TMA1404 | CosMx | 1k | CRC liver-metastasis TMA |
+| `TMA_1404.config` | TMA1404 | CosMx | 1k | Colorectal cancer liver-metastasis TMA |
 | `merscope-brain-1k.config` | MERSCOPE-Brain-1k | MERSCOPE | 1k | Brain |
 | `merscope-coloncancer-500-p1.config` | MERSCOPE-ColonCancer-P1-500 | MERSCOPE | 500 | Colon |
 | `merscope-livercancer-500-p1.config` | MERSCOPE-LiverCancer-P1-500 | MERSCOPE | 500 | Liver |
@@ -1401,6 +1425,18 @@ and `'0'`. Five configs deviate deliberately:
   `fixed_effect_column = 'location'`.
 - **`cosmx-cancerLiver-1k.config`**: the only one setting
   `restore_published = true` explicitly.
+
+The resource requests are set per configuration in its `process` block. Each
+requests 2 CPUs, 256 or 512 GB and 23 hours by default, and 6 CPUs and 768 GB
+for scran and the two SpaNorm layers; the HVG benchmark requests 2 or 4 CPUs
+and 128 to 320 GB per task. For the spatial niche step, the configurations of
+the eleven largest slides (392,862 cells or more) request 8 CPUs per layer
+task: the six `cosmx-crc-18k-*` configurations, `cosmx-cancerLiver-1k`,
+`merscope-coloncancer-500-p1`, `merscope-livercancer-500-p1`,
+`xenium-cancerBreast-5k` and `xenium-cancerCervical-5k`. The other
+configurations keep the 4 CPUs of the process. `cosmx-crc-18k-11.config` also
+requests 96 GB per layer task of the niche step, where the process requests
+64 GB.
 
 ### scRNA-seq references
 
@@ -1431,9 +1467,11 @@ done
 ```
 
 In practice these were submitted individually, because a single 18k-plex dataset
-needs up to 768 GB for the scran and SpaNorm steps and produces 100–400 GB of
-intermediate matrices, so running all 22 concurrently is not realistic. Budget
-several hours to a day per large dataset.
+needs up to 768 GB for the scran and SpaNorm steps and produces 100 to 400 GB of
+intermediate matrices, so running all 22 concurrently is not realistic. The 21
+benchmark runs finished in 11 to 52 hours of elapsed time each (median 16
+hours), with their tasks in parallel on a cluster: budget half a day to about
+two days per dataset.
 
 ### Launch settings
 
@@ -1454,10 +1492,12 @@ of the scheduler), and the submitted jobs carried a common name prefix.
 For every process of a run, the first attempt requested memory and time sized
 from the scheduler accounting of an earlier run of the same dataset; a retried
 task requested the memory of the sample configuration, or more where that
-earlier run had ended within 20 percent of its limit, and 23 hours. None of
-these settings changes what a run computes: a run of a benchmark configuration
-with `-profile full` executes every stage, the batch-effect stage and the
-niche step included (108 tasks, see
+earlier run had ended within 20 percent of its limit, and 23 hours. The
+exception is the HVG benchmark of `cosmx-crc-18k-11`, whose tasks requested
+256 GB on every attempt, where the sample configuration requests 320 GB. None
+of these settings changes what a run computes: a run of a benchmark
+configuration with `-profile full` executes every stage, the batch-effect
+stage and the niche step included (108 tasks, see
 [Configurations](#configurations-the-diagnose-and-full-profiles)).
 
 ### Where each result comes from

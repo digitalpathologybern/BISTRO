@@ -48,11 +48,12 @@ fi
 
 # ---- 1. Generate the simulated inputs --------------------------------------
 # PYTHONPATH is cleared for every Python call below. On systems with
-# environment modules, R's spatial dependencies (GDAL in particular) put their
-# own site-packages on PYTHONPATH, and a conda interpreter honours it: the
-# result is that Python imports a numpy built for a different interpreter and
-# dies with "Importing the numpy C-extensions failed". Clearing it costs
-# nothing on a normal desktop, where PYTHONPATH is usually unset anyway.
+# environment modules, a loaded module can put the site-packages of its own
+# Python on PYTHONPATH (the GDAL module of the cluster of the runs does), and
+# a conda interpreter honours it: Python then imports a numpy built for a
+# different interpreter and stops with "Importing the numpy C-extensions
+# failed". Clearing it costs nothing on a normal desktop, where PYTHONPATH is
+# usually unset anyway.
 echo "==> [1/4] Generating the simulated dataset"
 env -u PYTHONPATH python "${DEMO_DIR}/make_demo_dataset.py" --output_dir "${DEMO_DIR}"
 echo

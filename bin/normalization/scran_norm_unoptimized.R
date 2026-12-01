@@ -63,7 +63,7 @@ message("Sum factors calculated")
 
 sf <- sizeFactors(sce)
 message("Size factors computed (range: ",
-        format(min(sf)), "–", format(max(sf)), ")")
+        format(min(sf)), " to ", format(max(sf)), ")")
 
 
 ## ───────────────────────────────────────────────

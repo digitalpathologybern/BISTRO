@@ -12,10 +12,11 @@
 #        bash my_run.sh
 #
 # Notes:
-#   * BISTRO is heavy: scran, SpaNorm and the HVG (highly variable gene)
-#     benchmark each peak at several hundred GB of RAM on multi-thousand-cell
-#     datasets. For large panels you almost certainly want an HPC / cloud
-#     node, not a laptop.
+#   * BISTRO is heavy: on slides of several hundred thousand cells, the
+#     transformation analysis, SpaNorm, scTransform and the selection of
+#     highly variable genes (HVG) can each peak at several hundred GB of RAM.
+#     For large slides you almost certainly want an HPC / cloud node, not a
+#     laptop.
 #   * Each dataset should use its OWN  NXF_CACHE  and  WORK_DIR  to avoid
 #     Nextflow lock conflicts when running multiple BISTRO jobs in parallel.
 # ============================================================================
