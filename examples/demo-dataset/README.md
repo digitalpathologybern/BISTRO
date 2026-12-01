@@ -19,7 +19,7 @@ It serves two purposes:
    finish.
 
 It also acts as the executable specification of the `filtered.zarr` input
-schema documented in the [top-level README](../../README.md#input-data): if the
+schema documented in [docs/usage.md](../../docs/usage.md#inputs): if the
 prose and `make_demo_dataset.py` ever disagree, the script is correct.
 
 ---
@@ -261,7 +261,7 @@ interval of the FOV variance share (`icc_ci_lower` … `icc_ci_upper`).
 ## How the demo config differs from the manuscript settings
 
 `demo.config` is tuned for speed on a laptop and is **not** a template for real
-runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
+runs. Copy [`../new_dataset.config`](../new_dataset.config) instead.
 
 | Parameter | Demo | Manuscript |
 |---|---|---|
@@ -273,7 +273,7 @@ runs. Copy from [`../../sample_configs/`](../../sample_configs/) instead.
 | `skip_pathway` | `true` | `false` |
 | `fovSignals` | enabled, `mean_dapi` as the intensity column, `unassigned_transcript_fraction` for the assignment fraction | off |
 | niche grid | the workflow defaults (λ 0, 0.2, 0.8; resolutions 0.5, 0.8, 1.0), 2 CPUs and 4 GB per layer | the same grid, 4 CPUs and 64 GB per layer as requested in the process; 8 CPUs in eleven sample configs, 96 GB in one |
-| `restore_published` | `false` | `true`, the workflow default, in the sample configs; the benchmark runs were launched with `false` (see [Launch settings](../../README.md#launch-settings)) |
+| `restore_published` | `false` | `true`, the workflow default, in the sample configs; the benchmark runs were launched with `false` (see [Launch settings](../../docs/manuscript.md#launch-settings)) |
 | executor | `local` | `slurm` |
 
 `1.0` has to stay in `hvg_fractions`: the HVG benchmark's reference labels are

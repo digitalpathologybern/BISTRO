@@ -27,7 +27,7 @@ set -euo pipefail
 # Absolute path to the cloned BISTRO repository (containing run_BISTRO.nf).
 BISTRO_DIR="/path/to/BISTRO"
 
-# Dataset config file. Pick one from sample_configs/ or write your own.
+# Dataset config file: a copy of examples/new_dataset.config, or one of sample_configs/.
 CONFIG_PATH="${BISTRO_DIR}/sample_configs/xenium-cancerBreast-5k.config"
 
 # Per-run launch directory: Nextflow is started here and keeps its log and
