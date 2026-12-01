@@ -119,7 +119,7 @@ with cells × genes:
 
 | Dataset | Cores | Memory | Disk |
 |---|---|---|---|
-| Demo: 2,000 cells × 200 genes | 2 to 4 | 8 GB (peak 2.4 to 2.7 GiB) | ~200 MB |
+| Demo: 2,000 cells × 200 genes | 2 to 4 | 8 GB (peak 2.4 to 2.7 GiB) | ~130 MB |
 | ~100,000 cells × 300 to 1,000 genes | 4 to 8 | 32 to 64 GB | ~50 GB |
 | Manuscript datasets: up to ~730,000 cells × ~9,700 genes | 8 or more | 256 or 512 GB for most steps; 768 GB for scran and SpaNorm | 100 to 400 GB |
 

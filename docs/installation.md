@@ -158,7 +158,7 @@ the binding constraint, and it grows with cells × genes:
 
 | Workload | Cores | Memory | Disk |
 |---|---|---|---|
-| **Demo** (2,000 cells × 200 genes) | 2 to 4 | **8 GB** is ample; measured peak 2.4 to 2.7 GiB | ~200 MB |
+| **Demo** (2,000 cells × 200 genes) | 2 to 4 | **8 GB** is ample; measured peak 2.4 to 2.7 GiB | ~130 MB |
 | Small panel (~10⁵ cells × 300 to 1,000 genes) | 4 to 8 | 32 to 64 GB | ~50 GB |
 | Manuscript datasets (up to ~730,000 cells and ~9,700 genes after quality control) | 8 or more; a task requests 1 to 8 | **256 or 512 GB** for most steps, and **768 GB** for scran and SpaNorm | 100 to 400 GB per dataset |
 
