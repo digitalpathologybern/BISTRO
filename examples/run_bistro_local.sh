@@ -2,7 +2,8 @@
 # ============================================================================
 # BISTRO sample local launcher
 # ----------------------------------------------------------------------------
-# Runs the BISTRO Nextflow pipeline on a single machine 
+# Launches the BISTRO Nextflow pipeline for one dataset; the executor of the
+# config decides where the tasks run (the sample configs submit them to Slurm)
 #
 # Usage:
 #   1. Copy this script next to your data:
