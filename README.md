@@ -339,7 +339,7 @@ same rows.
 ├── norm/                   # normalized matrices, one CSV per normalization
 ├── hvg/                    # HVG tables and selections per normalization and fraction
 ├── annotation/             # InSituType cell types per HVG fraction
-├── pathway/                # pathway enrichment of the HVGs
+├── pathway/                # share of each MSigDB Hallmark gene set and 3CA (Curated Cancer Cell Atlas) metaprogram retained by the HVGs
 ├── plots/                  # UpSet plots of the HVG selections; pathway plots
 └── evaluation/             # batch_effect/, transformation/, hvg_benchmark/,
                             # annotation_agreement/, niche/

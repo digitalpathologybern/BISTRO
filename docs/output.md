@@ -25,7 +25,9 @@ named in the config:
 │   └── *_areaSF.csv, *_cpmSF.csv, …     # size factors (where applicable)
 ├── hvg/                                 # per-layer HVG tables and top-fraction selections
 ├── annotation/                          # InSituType cell-type calls per HVG fraction, with the inputs of each call
-├── pathway/                             # GO (Gene Ontology) and MSigDB (Molecular Signatures Database) enrichments of the HVGs
+├── pathway/                             # per HVG fraction, the share of each MSigDB (Molecular Signatures Database) Hallmark
+│                                        #   gene set (*_HVG_Hallmarks.csv) and 3CA (Curated Cancer Cell Atlas) metaprogram
+│                                        #   (*_HVG_CellAtlas.csv) retained by the HVGs of each normalization
 ├── plots/                               # UpSet plots of the HVG selections; pathway plots in plots/pathway/
 └── evaluation/
     ├── batch_effect/                    # per-layer summary (class, status, OLS and MELM), random intercepts, FOV summary
