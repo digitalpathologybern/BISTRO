@@ -7,9 +7,10 @@
 #
 #   bash examples/demo-dataset/run_demo.sh
 #
-# Prerequisites: the conda environment from envs/environment.yml active, the R
-# packages from envs/R_packages.csv installed, and nextflow on PATH. See the
-# "Demo" section of the top-level README.
+# Prerequisites: the Python environment installed from
+# envs/requirements-lock.txt active, the R packages installed with
+# envs/install_R_packages.R, and nextflow on PATH. See the "Installation"
+# section of the top-level README.
 #
 # Results land in examples/demo-dataset/demo_output/, with the HTML report at
 # examples/demo-dataset/demo_output/BISTRO_report.html.
@@ -35,9 +36,13 @@ for cmd in python Rscript nextflow; do
 done
 if [ "${missing}" -ne 0 ]; then
     echo >&2
-    echo "Activate the BISTRO environment before running the demo:" >&2
-    echo "    conda env create -n bistro -f ${REPO_DIR}/envs/environment.yml" >&2
+    echo "Install and activate the BISTRO environment before running the demo:" >&2
+    echo "    conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1" >&2
     echo "    conda activate bistro" >&2
+    echo "    pip install --no-deps -r ${REPO_DIR}/envs/requirements-lock.txt" >&2
+    echo "R packages (needs R 4.4 or newer):" >&2
+    echo "    Rscript ${REPO_DIR}/envs/install_R_packages.R" >&2
+    echo "Nextflow and the system libraries: see \"Installation\" in ${REPO_DIR}/README.md" >&2
     exit 1
 fi
 

@@ -4,23 +4,24 @@
 # The direct Python dependencies of the pipeline, pinned to the versions the
 # manuscript results were produced with.
 #
-#     conda env create -n bistro -f envs/environment.yml
-#     conda activate bistro
-#
 # This file is curated, not machine-generated. It documents the packages
 # BISTRO imports directly. It is NOT the install path: with pandas held at
 # 2.0.0 this set cannot be resolved by pip (see the note on pandas below), so
-# installation goes through requirements-lock.txt with --no-deps.
+# installation goes through requirements-lock.txt with --no-deps:
+#
+#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1
+#     conda activate bistro
+#     pip install --no-deps -r envs/requirements-lock.txt
 #
 # The same split is used for R: install_R_packages.R installs the direct
-# dependencies, R_packages.csv records the full environment.
+# dependencies, R_packages_installed.csv records the full environment and
+# install_R_packages_pinned.R installs from it.
 #
 # ---- Why almost everything is under `pip:` ---------------------------------
-# This mirrors how the manuscript environment was actually built: only python,
-# setuptools and numpy came from conda; every other package came from PyPI.
-# The distinction is not cosmetic -- conda-forge and PyPI carry different build
-# matrices for the same version, and sourcing these from conda-forge does not
-# work:
+# This mirrors the install path: only python, setuptools, numpy and packaging
+# come from conda; every other package comes from PyPI. The distinction is not
+# cosmetic -- conda-forge and PyPI carry different build matrices for the same
+# version, and sourcing these from conda-forge does not work:
 #
 #   * xarray 2024.11.0 has no conda-forge build for Python 3.11 (3.12+ only),
 #     so pinning it as a conda package is unsatisfiable against python=3.11.8.
@@ -42,13 +43,17 @@ dependencies:
   # ---- Interpreter --------------------------------------------------------
   - python=3.11.8
   - pip
-  # spatialdata 0.2.6 imports pkg_resources, which modern Python no longer
-  # ships; without setuptools its import fails with ModuleNotFoundError.
+  # spatialdata 0.2.6 imports pkg_resources, which is part of setuptools;
+  # without setuptools its import fails with ModuleNotFoundError.
   - setuptools=69.1.0
-  # From conda-forge so it links against conda-forge's OpenBLAS, as in the
-  # manuscript environment. Repeated under pip: below so pip treats it as
-  # satisfied rather than replacing it with a PyPI wheel.
+  # From conda-forge in the install path, where it links against conda-forge's
+  # OpenBLAS. Repeated under pip: below so pip treats it as satisfied rather
+  # than replacing it with a PyPI wheel.
   - numpy=1.26.4
+  # Required by anndata, dask, matplotlib and other packages below. Named in
+  # the conda step of the install path because requirements-lock.txt is
+  # installed with --no-deps and does not list it.
+  - packaging=24.1
 
   - pip:
       # ---- Numerical core ---------------------------------------------------
@@ -56,8 +61,8 @@ dependencies:
       # Held at the version every published result was computed on. This set
       # is deliberately NOT pip-resolvable: spatialdata 0.2.6 requires
       # xarray>=2024.10.0, and every such xarray requires pandas>=2.1. Install
-      # via requirements-lock.txt with --no-deps, which is what the recorded
-      # environment actually is.
+      # via requirements-lock.txt with --no-deps, which reproduces the recorded
+      # environment.
       - pandas==2.0.0
       - scipy==1.13.1
       - scikit-learn==1.5.0
@@ -73,7 +78,8 @@ dependencies:
       - shapely==2.0.4
 
       # ---- Graph / clustering -----------------------------------------------
-      # Leiden clustering in the HVG benchmark and in the niche step.
+      # Leiden clustering in the benchmark of highly variable gene (HVG)
+      # selection and in the niche step.
       - python-igraph==0.11.8
       - leidenalg==0.10.2
       # BANKSY neighbour graphs of the spatial niche identification.

@@ -20,8 +20,13 @@ prose and `make_demo_dataset.py` ever disagree, the script is correct.
 
 ## Running it
 
+The demo needs the environment of the
+[Installation](../../README.md#installation) section of the top-level README:
+the Python environment installed from `envs/requirements-lock.txt`, the R
+packages installed with `envs/install_R_packages.R`, and Nextflow on `PATH`.
+
 ```bash
-conda activate bistro          # environment from ../../envs/environment.yml
+conda activate bistro          # installed from ../../envs/requirements-lock.txt
 bash run_demo.sh
 ```
 

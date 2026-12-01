@@ -3,15 +3,24 @@
 # BISTRO -- R dependency installer
 # ----------------------------------------------------------------------------
 # Installs the R packages the pipeline needs. Only DIRECT dependencies are
-# listed here; CRAN and Bioconductor resolve the transitive ones. The full set
-# of 371 packages present in the environment that produced the manuscript
-# results is recorded separately in R_packages.csv, which is a provenance
-# record rather than an install list.
+# listed here; CRAN and Bioconductor resolve the transitive ones at their
+# current versions. InSituType comes from GitHub and is installed at the commit
+# the manuscript results were computed with.
+#
+# The 345 packages R loaded in the environment that produced the manuscript
+# results are listed in R_packages_installed.csv with version, source and, for
+# the GitHub packages, commit; install_R_packages_pinned.R installs from that
+# list. R_packages.csv records all 371 installations of that environment (26
+# packages are present in two libraries) and is a provenance record, not an
+# install list.
 #
 # Usage:
 #     Rscript envs/install_R_packages.R            # install what is missing
 #     Rscript envs/install_R_packages.R --check    # report only, install nothing
 #     Rscript envs/install_R_packages.R --optional # also install optional extras
+#
+# A GitHub package that is installed at another commit than the pinned one
+# counts as missing: --check reports it and the install replaces it.
 #
 # Requires R >= 4.4 and a working compiler toolchain; several Bioconductor
 # packages build from source.
@@ -22,8 +31,10 @@ check_only <- "--check" %in% args
 with_optional <- "--optional" %in% args
 
 # ---- Dependency sets -------------------------------------------------------
-# Derived from the library() calls in the scripts that run_BISTRO.nf actually
-# invokes. Version numbers are the ones used for the manuscript.
+# The packages attached with library() by the scripts that run_BISTRO.nf
+# invokes, and four of their own dependencies listed by name (sctransform,
+# RColorBrewer, limma, scuttle). Version numbers are the ones used for the
+# manuscript.
 
 cran_pkgs <- c(
     "data.table",   # 1.18.2.1
@@ -56,27 +67,41 @@ bioc_pkgs <- c(
     "SpaNorm"               # 1.0.0
 )
 
-# Not on CRAN or Bioconductor. InSituType is required for the annotation step
-# (skip_annotation = false, the default).
-github_pkgs <- c(InSituType = "Nanostring-Biostats/InSituType")
+# Not on CRAN or Bioconductor: installed from GitHub, each at the commit of the
+# manuscript environment, written as "owner/repository@commit". The same
+# commits are recorded in R_packages_installed.csv.
+#
+# InSituType is required for the annotation step (skip_annotation = false, the
+# default). Its DESCRIPTION file gives the version 2.0.
+github_pkgs <- c(
+    InSituType = "Nanostring-Biostats/InSituType@f3ef0dd0814318d74675e6a613fad3ef7f1e23a1"
+)
 
-# Only needed for the GSVA step, which is commented out in run_BISTRO.nf.
-github_optional <- c(scGSVA = "guokai8/scGSVA")
+# Only needed for the GSVA (gene set variation analysis) step, whose call is
+# commented out in run_BISTRO.nf. Version 0.0.27.
+github_optional <- c(
+    scGSVA = "guokai8/scGSVA@82959f4a0c693e5689b5db9bb34cc05d77fb66da"
+)
 
 # Auxiliary scripts in bin/ that the pipeline does NOT invoke
 # (reduce_dimensions.R, do_clustering_banksy.R, do_clustering_lou_lei.R)
 # additionally need Banksy, clustree, scatterpie, SeuratWrappers and
 # SpatialPCA. They are deliberately not installed here.
+#
+# bin/normalization/scran_norm_unoptimized.R, which the pipeline does not
+# invoke either, needs peakRAM, a GitHub package. It is not installed here:
+# R_packages_installed.csv records its commit and install_R_packages_pinned.R
+# installs it.
 
 
 # ---- Helpers ---------------------------------------------------------------
 
 # "Installed" and "loadable" are different questions, and conflating them sends
-# people down the wrong path. Several Bioconductor packages here link against
-# system libraries -- igraph needs libglpk, magick needs libMagick++, sf and
-# terra need GDAL and UDUNITS -- and when one of those is absent the R package
-# is present on disk but its namespace will not load. Reporting that as
-# "missing" would prompt a reinstall that cannot fix it.
+# people down the wrong path. Several packages of the dependency tree link
+# against system libraries (igraph needs libglpk, magick needs libMagick++,
+# curl needs libcurl, openssl needs libssl), and when one of those is absent
+# the R package is present on disk but its namespace will not load. Reporting
+# that as "missing" would prompt a reinstall that does not help.
 
 is_installed <- function(p) length(find.package(p, quiet = TRUE)) > 0
 is_loadable  <- function(p) requireNamespace(p, quietly = TRUE)
@@ -88,9 +113,26 @@ load_error <- function(p) {
     gsub("\\s+", " ", substr(msg, 1, 160))
 }
 
+# Commit a GitHub package is pinned to (the part after "@" of its entry) and
+# commit of the installed copy, which remotes records in the DESCRIPTION file
+# as RemoteSha. NA when the package is absent or was installed another way.
+pinned_commit <- function(spec) sub("^.*@", "", spec)
+
+installed_commit <- function(p) {
+    if (!is_installed(p)) return(NA_character_)
+    sha <- utils::packageDescription(p, fields = "RemoteSha")
+    if (is.null(sha) || is.na(sha)) NA_character_ else as.character(sha)
+}
+
+at_pinned_commit <- function(p, spec) {
+    identical(installed_commit(p), pinned_commit(spec))
+}
+
 # Returns only the genuinely absent packages; unloadable ones are reported
-# separately because installing them again would not help.
-report <- function(pkgs, label) {
+# separately because installing them again would not help. `pins` is given for
+# the GitHub sets: a package installed at another commit than its pin is
+# reported with both commits and returned as missing.
+report <- function(pkgs, label, pins = NULL) {
     cat(sprintf("\n%s\n", label))
     missing <- character(0)
     broken <- character(0)
@@ -98,11 +140,23 @@ report <- function(pkgs, label) {
         if (!is_installed(p)) {
             cat(sprintf("  [ ] %-22s not installed\n", p))
             missing <- c(missing, p)
+        } else if (!is.null(pins) && !at_pinned_commit(p, pins[[p]])) {
+            got <- installed_commit(p)
+            cat(sprintf("  [ ] %-22s %s  at %s, pinned to commit %s\n",
+                        p, as.character(utils::packageVersion(p)),
+                        if (is.na(got)) "an unrecorded commit"
+                        else paste("commit", substr(got, 1, 7)),
+                        substr(pinned_commit(pins[[p]]), 1, 7)))
+            missing <- c(missing, p)
         } else if (!is_loadable(p)) {
             cat(sprintf("  [!] %-22s %s  INSTALLED BUT WILL NOT LOAD\n",
                         p, as.character(utils::packageVersion(p))))
             cat(sprintf("      %s\n", load_error(p)))
             broken <- c(broken, p)
+        } else if (!is.null(pins)) {
+            cat(sprintf("  [x] %-22s %s  commit %s\n", p,
+                        as.character(utils::packageVersion(p)),
+                        substr(pinned_commit(pins[[p]]), 1, 7)))
         } else {
             cat(sprintf("  [x] %-22s %s\n", p,
                         as.character(utils::packageVersion(p))))
@@ -120,8 +174,9 @@ if (check_only) {
 
     r1 <- report(cran_pkgs, "CRAN")
     r2 <- report(bioc_pkgs, "Bioconductor")
-    r3 <- report(names(github_pkgs), "GitHub (required)")
-    invisible(report(names(github_optional), "GitHub (optional, GSVA only)"))
+    r3 <- report(names(github_pkgs), "GitHub (required)", pins = github_pkgs)
+    invisible(report(names(github_optional), "GitHub (optional, GSVA only)",
+                     pins = github_optional))
 
     missing_required <- c(r1$missing, r2$missing, r3$missing)
     broken_required <- c(r1$broken, r2$broken, r3$broken)
@@ -132,7 +187,8 @@ if (check_only) {
         quit(status = 0)
     }
     if (length(missing_required)) {
-        cat(sprintf("NOT INSTALLED (%d): %s\n", length(missing_required),
+        cat(sprintf("NOT INSTALLED, OR AT ANOTHER COMMIT (%d): %s\n",
+                    length(missing_required),
                     paste(missing_required, collapse = ", ")))
         cat("  Run this script without --check to install them.\n")
     }
@@ -143,8 +199,9 @@ if (check_only) {
         cat("  These are a SYSTEM LIBRARY problem, not an R one -- reinstalling\n")
         cat("  the R package will not fix it. See the load errors above and the\n")
         cat("  system library table in the README's System requirements section.\n")
-        cat("  On a module-based HPC the usual cause is simply not having loaded\n")
-        cat("  the matching modules (GLPK, ImageMagick, GDAL, UDUNITS, libxml2).\n")
+        cat("  On a cluster with environment modules the usual cause is simply not\n")
+        cat("  having loaded the matching modules (GLPK, ImageMagick, libxml2,\n")
+        cat("  libcurl, OpenSSL, ICU).\n")
     }
     quit(status = 1)
 }
@@ -183,15 +240,19 @@ if (length(missing)) {
     cat("\nAll CRAN/Bioconductor packages already present.\n")
 }
 
+# Installs each GitHub package at its pinned commit. Dependencies that are
+# still absent are looked up on CRAN and in the installed Bioconductor release.
 install_gh <- function(pkgs) {
     for (nm in names(pkgs)) {
-        if (is_installed(nm)) {
-            cat(sprintf("  %s already installed\n", nm))
+        if (at_pinned_commit(nm, pkgs[[nm]])) {
+            cat(sprintf("  %s already installed at commit %s\n", nm,
+                        substr(pinned_commit(pkgs[[nm]]), 1, 7)))
             next
         }
         cat(sprintf("  installing %s from %s ...\n", nm, pkgs[[nm]]))
         tryCatch(
-            remotes::install_github(pkgs[[nm]], upgrade = "never"),
+            remotes::install_github(pkgs[[nm]], upgrade = "never",
+                                    repos = BiocManager::repositories()),
             error = function(e)
                 message(sprintf("  FAILED to install %s: %s", nm, conditionMessage(e)))
         )
@@ -210,8 +271,11 @@ if (with_optional) {
 
 # ---- Summary ---------------------------------------------------------------
 
-required <- c(cran_pkgs, bioc_pkgs, names(github_pkgs))
-still_missing <- required[!vapply(required, is_installed, logical(1))]
+required <- c(cran_pkgs, bioc_pkgs)
+still_missing <- c(
+    required[!vapply(required, is_installed, logical(1))],
+    names(github_pkgs)[!mapply(at_pinned_commit, names(github_pkgs), github_pkgs)]
+)
 
 cat("\n", strrep("=", 60), "\n", sep = "")
 if (length(still_missing) == 0) {
@@ -221,8 +285,8 @@ if (length(still_missing) == 0) {
     quit(status = 0)
 }
 
-cat(sprintf("%d package(s) still missing: %s\n",
+cat(sprintf("%d package(s) still missing or at another commit: %s\n",
             length(still_missing), paste(still_missing, collapse = ", ")))
-cat("Check the build log above for compilation errors; several Bioconductor\n")
-cat("packages need system libraries (libxml2, GDAL, UDUNITS, GLPK).\n")
+cat("Check the build log above for compilation errors; several packages need\n")
+cat("system libraries (GLPK, ImageMagick, libxml2, libcurl, OpenSSL, ICU).\n")
 quit(status = 1)

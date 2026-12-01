@@ -1,10 +1,11 @@
 # ============================================================================
 # BISTRO -- exact Python lock file
 # ----------------------------------------------------------------------------
-# Every package version in the environment the manuscript results were computed
-# on, including transitive dependencies. This is the reproducible install path.
+# The versions of the packages BISTRO imports and of their dependencies, as
+# installed in the environment the manuscript results were computed on. This is
+# the reproducible install path.
 #
-#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4
+#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1
 #     conda activate bistro
 #     pip install --no-deps -r envs/requirements-lock.txt
 #
@@ -22,14 +23,20 @@
 # must stay complete. Regenerate it with `pip freeze` from a working
 # environment, never by hand.
 #
-# numpy and packaging come from conda, so they are installed in the conda
-# step above and are deliberately absent from this file. `pip freeze` in a
-# conda environment records conda-installed packages as local build paths
+# setuptools, numpy and packaging are deliberately absent from this list: the
+# conda step above installs them, at the versions of that environment. Several
+# packages below require packaging (anndata, dask, distributed, geopandas,
+# lazy-loader, matplotlib), and with --no-deps nothing in this file would bring
+# it in, so the conda command names it. `pip freeze` in a conda environment
+# records conda-installed packages as local build paths
 # (`numpy @ file:///home/conda/feedstock_root/...`), which exist only on the
 # conda-forge build machine and make the file unusable anywhere else. When
 # regenerating this file, strip any line containing ' @ file://'.
 #
-# Verified on Rocky Linux 9.7, Python 3.11.8, x86_64.
+# python_packages.csv lists all 447 distributions of that environment and is a
+# provenance record, not an install list.
+#
+# Tested on Rocky Linux 9.7, Python 3.11.8, x86_64.
 # ============================================================================
 aiobotocore==2.5.4
 aiohttp==3.9.5

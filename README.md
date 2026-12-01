@@ -141,7 +141,7 @@ been tested on Linux.
 |---|---|
 | **Tested on** | Rocky Linux 9.7 (Blue Onyx), kernel 5.14.0, x86_64 |
 | Expected to work | Any x86_64 Linux with the dependencies below; macOS (Intel or Apple silicon), untested |
-| Windows | Not supported directly. Use WSL2 with a Linux distribution, untested |
+| Windows | Not supported directly. Use the Windows Subsystem for Linux (WSL2) with a Linux distribution, untested |
 
 ### Core software
 
@@ -156,9 +156,13 @@ been tested on Linux.
 ### Python packages
 
 Installed from [`envs/requirements-lock.txt`](envs/requirements-lock.txt),
-which pins all 114 packages including transitive dependencies.
-[`envs/environment.yml`](envs/environment.yml) is a readable summary of the
-~20 packages BISTRO imports directly.
+which pins 112 packages including transitive dependencies; the conda step of
+the [installation](#4-python-environment) provides Python, setuptools, numpy
+and packaging. [`envs/environment.yml`](envs/environment.yml) is a readable
+summary of the ~20 packages BISTRO imports directly, not an install file.
+[`envs/python_packages.csv`](envs/python_packages.csv) records all 447
+distributions of the environment that produced the manuscript results; it is a
+provenance record, not an install list.
 
 | Package | Version | | Package | Version |
 |---|---|---|---|---|
@@ -189,17 +193,19 @@ which pins all 114 packages including transitive dependencies.
 
 Full manifest of the 345 packages R loads in
 [`envs/R_packages_installed.csv`](envs/R_packages_installed.csv) (the pinned
-installer reads it); [`envs/R_packages.csv`](envs/R_packages.csv) lists all 371
-installations, 26 packages being present both in the R module and in the user
-library. The ones that matter:
+installer reads it): version, source (base R, CRAN, Bioconductor or GitHub)
+and, for the three packages installed from GitHub, the commit.
+[`envs/R_packages.csv`](envs/R_packages.csv) lists all 371 installations, 26
+packages being present both in the R module and in the user library. The ones
+that matter:
 
 | Package | Version | Role |
 |---|---|---|
 | SpaNorm | 1.0.0 | spatially aware normalization |
-| InSituType | 2.0 | cell-type annotation |
+| InSituType | 2.0, commit `f3ef0dd` | cell-type annotation |
 | scran | 1.34.0 | pooling-based size factors |
 | DESeq2 | 1.46.0 | median-of-ratios size factors |
-| edgeR | 4.4.2 | TMM size factors |
+| edgeR | 4.4.2 | TMM (trimmed mean of M-values) size factors |
 | Seurat | 5.5.0 | SCTransform |
 | sctransform | 0.4.3 | regularized negative binomial |
 | SingleCellExperiment | 1.28.1 | data structure |
@@ -207,6 +213,16 @@ library. The ones that matter:
 | limma | 3.62.2 | linear modelling |
 | GOfuncR | 1.26.0 | pathway analysis (optional) |
 | msigdbr | 26.1.0 | gene sets (optional) |
+
+InSituType is distributed through GitHub. Its `DESCRIPTION` file gives the
+version 2.0; the manuscript results were computed with commit
+`f3ef0dd0814318d74675e6a613fad3ef7f1e23a1` of `Nanostring-Biostats/InSituType`,
+and both installers install that commit.
+
+msigdbr 26.1.0 ships no gene sets. At its first use it downloads the MSigDB
+(Molecular Signatures Database) 2026.1 archive into the R cache directory of
+the user (`tools::R_user_dir("msigdbr", "cache")`), so the pathway step needs
+network access once per user account.
 
 ### System libraries
 
@@ -220,9 +236,9 @@ package.
 | GLPK | igraph → Seurat, scran | `libglpk-dev` | `libglpk.so.40: cannot open shared object file` |
 | ImageMagick (Magick++) | magick → SpatialExperiment | `libmagick++-dev` | `libMagick++-7...: cannot open shared object file` |
 | libxml2 | XML, xml2 | `libxml2-dev` | fails at install |
-| GDAL, PROJ, GEOS | sf, terra | `libgdal-dev libproj-dev libgeos-dev` | fails at install |
-| UDUNITS | units → sf | `libudunits2-dev` | fails at install |
-| ICU | stringi | `libicu-dev` | fails at install |
+| libcurl | curl → msigdbr, magick | `libcurl4-openssl-dev` | fails at install |
+| OpenSSL | openssl → httr → Seurat | `libssl-dev` | fails at install |
+| ICU | stringi | `libicu-dev` | `libicui18n.so...: cannot open shared object file`. Optional at install: without it stringi builds its bundled ICU |
 
 Check all R dependencies, and distinguish "not installed" from "installed but
 not loadable", with:
@@ -231,9 +247,16 @@ not loadable", with:
 Rscript envs/install_R_packages.R --check
 ```
 
-On a module-based HPC these are usually just modules you have not loaded; see
+On a high-performance computing (HPC) cluster with environment modules these
+are usually just modules you have not loaded; see
 [`examples/demo-dataset/demo.cluster.config`](examples/demo-dataset/demo.cluster.config)
-for the exact set used here.
+for the exact set used here. The configurations in
+[`sample_configs/`](sample_configs/) also load a GDAL and a UDUNITS module. No
+R package of the manifest links against these two libraries, so the table does
+not list them. That module sequence is specific to the cluster of the runs:
+there the ICU and ImageMagick modules replace the ICU version R itself links
+against, the GDAL module loaded after them brings it back, and R does not start
+without that line.
 
 ### Hardware
 
@@ -288,13 +311,13 @@ not build without them. On Debian/Ubuntu:
 
 ```bash
 sudo apt-get install -y libglpk-dev libmagick++-dev libxml2-dev \
-    libgdal-dev libproj-dev libgeos-dev libudunits2-dev libicu-dev
+    libcurl4-openssl-dev libssl-dev libicu-dev
 ```
 
 ### 4. Python environment
 
 ```bash
-conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4
+conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1
 conda activate bistro
 pip install --no-deps -r envs/requirements-lock.txt
 ```
@@ -303,8 +326,9 @@ pip install --no-deps -r envs/requirements-lock.txt
 resolver, which is the only way to reproduce the environment the manuscript
 results were computed on; see the note on pandas under
 [Python packages](#python-packages). Because `--no-deps` installs exactly the
-lines in the lock file and nothing else, that file lists all 114 packages
-including transitive ones.
+lines in the lock file and nothing else, that file lists all 112 packages it
+installs, transitive ones included. setuptools, numpy and packaging are not in
+it: the conda command installs them, which is why it names them.
 
 ### 5. R packages
 
@@ -313,17 +337,22 @@ Rscript envs/install_R_packages.R
 ```
 
 This installs the pipeline's direct dependencies from CRAN and Bioconductor
-and pulls InSituType from GitHub; CRAN and Bioconductor resolve the transitive
-dependencies. Add `--optional` to include `scGSVA`, needed only for the GSVA
-step that is disabled by default.
+at their current versions, and InSituType from GitHub at the commit the
+manuscript results were computed with; CRAN and Bioconductor resolve the
+transitive dependencies. Add `--optional` to include `scGSVA`, also at its
+recorded commit; it is needed only for the GSVA (gene set variation analysis)
+step, whose call is commented out in `run_BISTRO.nf`.
 
 To reproduce the manuscript environment instead, install the versions it was
 computed with: `Rscript envs/install_R_packages_pinned.R` (R 4.4.2,
-Bioconductor 3.20; `--check` only reports what is missing or at another
-version). It reads `envs/R_packages_installed.csv`, the 345 packages R loaded
-in that environment. `envs/R_packages.csv` records all 371 installations
-present there (26 packages in two libraries); it is a provenance record, not an
-install list.
+Bioconductor 3.20; `--check` only reports what is missing, at another version
+or at another commit). It reads `envs/R_packages_installed.csv`, the 345
+packages R loaded in that environment, and installs each one from the source
+the file names: CRAN packages at the listed version, Bioconductor packages
+through the release (3.20; GO.db is recorded at release 3.18), and the three
+GitHub packages (InSituType, scGSVA, peakRAM) at the listed commit.
+`envs/R_packages.csv` records all 371 installations present there (26 packages
+in two libraries); it is a provenance record, not an install list.
 
 ### 6. Verify
 
@@ -332,8 +361,10 @@ Rscript envs/install_R_packages.R --check
 ```
 
 This distinguishes "not installed" from "installed but will not load", the
-latter being a missing system library rather than a missing R package. Then
-run the [demo](#demo), which exercises every stage end to end.
+latter being a missing system library rather than a missing R package, and
+reports a GitHub package that is installed at another commit than the pinned
+one. Then run the [demo](#demo), which runs the pipeline end to end on a
+simulated dataset.
 
 ### Typical install time
 
@@ -355,8 +386,8 @@ the demo dataset, and reading it back through the pipeline's own loader.
 The R step dominates and varies enormously with what CRAN and Bioconductor
 ship as binaries for your platform. On Linux, `BiocManager` builds most
 packages from source, and Seurat, DESeq2 and their dependency trees are the slow
-part. On macOS and Windows, binaries are usually available and the step drops
-to 15–30 minutes. If you already have a Bioconductor 3.20 installation, it can
+part. On macOS and Windows, binaries are usually available and the step takes
+15 to 30 minutes. If you already have a Bioconductor 3.20 installation, it can
 be minutes.
 
 ---
