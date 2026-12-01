@@ -3,20 +3,19 @@
 **B**ias **I**dentification in Image-based **S**patial **TR**anscript**O**mics
 
 BISTRO is an integrative preprocessing and diagnostic tool for imaging-based
-spatial transcriptomics (iST) data: CosMx, Xenium, and MERSCOPE. It is a
+spatial transcriptomics (iST) data. It is a
 Nextflow (DSL2) pipeline organized in three layers. The preprocessing layer
 runs 11 normalization methods and HVG (highly variable gene) selection in
-parallel on the same dataset; the diagnostic layer evaluates each resulting
+parallel; the diagnostic layer evaluates each resulting
 representation on FOV (field of view) batch effects, mean-variance behaviour,
 HVG selection stability, and cell-type-annotation agreement; and the decision
 layer bundles all diagnostics into a self-contained HTML report that supports
 choosing a pipeline for the dataset and the intended analysis. BISTRO has two
-modes of use: applied to a single new dataset, which is its intended use, and
+modes of use: applied to a single new dataset and
 applied across many datasets, which is how the manuscript characterized its
-diagnostics on 21 public slides.
+diagnostics on 21 public slides. The latter is useful mainly for benchmarking new methods.
 
-This repository accompanies the BISTRO manuscript and contains the full,
-reproducible pipeline used to generate the results.
+This repository accompanies the BISTRO manuscript.
 
 ---
 
