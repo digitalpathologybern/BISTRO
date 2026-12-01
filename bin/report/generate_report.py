@@ -2666,7 +2666,7 @@ def _block_variance(metrics, inputs, ref, version, bands):
     html = (
         f'<p>The binned CV of a combination uses only the genes with a positive '
         f'mean and a positive variance under it; under log(x+c) with c below 1 '
-        f'and for SpaNorm-pearson these are often a small minority of the genes, '
+        f'and for SpaNorm-pearson these can be a small minority of the genes, '
         f'so those values are not comparable with the others. '
         f'The lowest binned coefficient of variation on this dataset is '
         f'<b>{_fmt(float(overall["value"]))}</b> for <b>{overall["layer"]}</b> '
