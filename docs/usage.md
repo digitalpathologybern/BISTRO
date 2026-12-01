@@ -92,7 +92,7 @@ MERSCOPE convention) is promoted to the index automatically.
 |---|---|---|
 | `x_local_um`, `y_local_um` | float | pseudo-FOV rasterization; SpaNorm coordinates on Xenium and MERSCOPE |
 | `x_global_um`, `y_global_um` | float | SpaNorm coordinates on CosMx; GeoJSON point-in-polygon; spatial plots; spatial niches |
-| `area_um2` | float | `areaNorm` size factors (always required: this method has no toggle) |
+| `area_um2` | float | `areaNorm` size factors (required unless `params.normalizations` leaves `areaNorm` out) |
 
 **Conditionally required `obs` columns:**
 
@@ -159,8 +159,12 @@ A dataset is described by one `.config` file.
 [`examples/new_dataset.config`](../examples/new_dataset.config) holds the
 parameters that have no default; the
 [configurations of the manuscript runs](../sample_configs/) show every
-parameter in use. All parameters, with their defaults where the workflow sets
-one:
+parameter in use. A configuration copied from there carries settings of its
+own slide that a new dataset removes or repoints: `fovMap` (five Xenium
+configurations), `fovTileUm` (two Xenium configurations), `fovOrderPath` (two
+CosMx configurations) and `regions_are_computational = true` (eight
+configurations whose region labels are computational). All parameters, with
+their defaults where the workflow sets one:
 
 ```groovy
 params {
