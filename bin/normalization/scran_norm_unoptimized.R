@@ -46,8 +46,7 @@ message("SCE loaded")
 ## ───────────────────────────────────────────────
 ## 4️⃣  Clustering with memory-aware parameters
 ## ───────────────────────────────────────────────
-# quickCluster can use a block size (cells per block) to cap memory
-# Larger blocks = faster but more memory
+# block = 5000 is a single blocking level: quickCluster clusters all cells together
 res <- peakRAM({
   clusters <- quickCluster(sce, block = 5000, block.BPPARAM = BiocParallel::MulticoreParam(workers = 5))
 })
