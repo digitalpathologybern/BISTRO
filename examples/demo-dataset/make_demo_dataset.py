@@ -7,7 +7,7 @@ Builds a small, fully simulated imaging-based spatial transcriptomics (iST)
 dataset that takes the BISTRO pipeline through its stages on a laptop in
 minutes (the demo configuration leaves out the pathway analysis), and doubles
 as the *executable specification* of the ``filtered.zarr`` input schema
-documented in the README.
+documented in docs/usage.md.
 
 The simulation plants a known ground truth so the demo verifies correctness,
 not merely that the code runs:
@@ -354,8 +354,8 @@ def build_obs(cells, counts, rng, genes, u_fov, signal_rng):
     Assemble the cell metadata table, i.e. ``adata.obs``.
 
     Every column required or consumed by the pipeline is set here; this
-    function is the practical reference for the obs schema documented in the
-    README.
+    function is the practical reference for the obs schema documented in
+    docs/usage.md.
     """
     n_cells = counts.shape[0]
     cell_ids = [f"cell_{i:05d}" for i in range(n_cells)]

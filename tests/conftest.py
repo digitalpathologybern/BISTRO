@@ -13,7 +13,7 @@ for sub in ("utils", os.path.join("bin", "evaluation"), os.path.join("bin", "rep
 
 # One BLAS thread: the fits are tiny. The defaults below take effect only
 # when numpy is not imported yet; otherwise set the variables in the shell
-# (see "Running the tests" in the README).
+# (see "Tests" in the README).
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(var, "1")
 os.environ.setdefault("MPLBACKEND", "Agg")

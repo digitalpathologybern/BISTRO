@@ -201,7 +201,7 @@ if (check_only) {
                     paste(broken_required, collapse = ", ")))
         cat("  These are a SYSTEM LIBRARY problem, not an R one -- reinstalling\n")
         cat("  the R package will not fix it. See the load errors above and the\n")
-        cat("  system library table in the README's System requirements section.\n")
+        cat("  system library table in docs/installation.md (System libraries).\n")
         cat("  On a cluster with environment modules the usual cause is simply not\n")
         cat("  having loaded the matching modules (GLPK, ImageMagick, libxml2,\n")
         cat("  libcurl, OpenSSL, ICU).\n")
