@@ -1,0 +1,10 @@
+cell_ID,tissue_annotations
+cell_00000,Stroma
+cell_00001,Immune
+cell_00002,Stroma
+cell_00003,Immune
+cell_00004,Immune
+cell_00005,Stroma
+cell_00074,Tumor
+cell_00131,Tumor
+cell_00132,Tumor

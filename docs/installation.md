@@ -39,7 +39,8 @@ been tested on Linux.
 
 [`envs/requirements-lock.txt`](../envs/requirements-lock.txt) pins the 112
 packages that pip installs, transitive dependencies included; the conda step
-of the installation provides Python, setuptools, numpy and packaging.
+of the installation provides Python, setuptools, numpy, packaging and the Java
+(openjdk) that Nextflow needs.
 [`envs/environment.yml`](../envs/environment.yml) is a readable summary of the
 ~20 packages BISTRO imports directly, not an install file.
 [`envs/python_packages.csv`](../envs/python_packages.csv) records all 447

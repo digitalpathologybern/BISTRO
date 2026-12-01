@@ -9,7 +9,7 @@
 # 2.0.0 this set cannot be resolved by pip (see the note on pandas below), so
 # installation goes through requirements-lock.txt with --no-deps:
 #
-#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1
+#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1 openjdk=17
 #     conda activate bistro
 #     pip install --no-deps -r envs/requirements-lock.txt
 #

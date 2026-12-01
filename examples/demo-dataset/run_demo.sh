@@ -37,7 +37,7 @@ done
 if [ "${missing}" -ne 0 ]; then
     echo >&2
     echo "Install and activate the BISTRO environment before running the demo:" >&2
-    echo "    conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1" >&2
+    echo "    conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1 openjdk=17" >&2
     echo "    conda activate bistro" >&2
     echo "    pip install --no-deps -r ${REPO_DIR}/envs/requirements-lock.txt" >&2
     echo "R packages (needs R 4.4 or newer):" >&2

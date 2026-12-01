@@ -5,7 +5,7 @@
 # installed in the environment the manuscript results were computed on. This is
 # the reproducible install path.
 #
-#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1
+#     conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1 openjdk=17
 #     conda activate bistro
 #     pip install --no-deps -r envs/requirements-lock.txt
 #

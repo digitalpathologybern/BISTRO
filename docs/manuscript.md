@@ -8,8 +8,8 @@ leaves out the HVG (highly variable gene) benchmark and the niche step. The
 cross-dataset tables, the reference table of the decision summary and the data
 panels of the figures are built from the run folders by
 [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark).
-Where the data of the runs are, and how to point the configurations at them:
-[README, Reproducing the manuscript results](../README.md#reproducing-the-manuscript-results).
+The paths of the configurations are those of the cluster of the runs; how to
+run them elsewhere: [Running on a cluster](usage.md#running-on-a-cluster).
 
 Short names: FOV, field of view; TMA, tissue microarray; scRNA-seq,
 single-cell RNA sequencing; PCA, principal component analysis; ARI, adjusted

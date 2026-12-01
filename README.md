@@ -22,16 +22,26 @@ diagnostics on 21 public slides. The latter is useful mainly for benchmarking ne
 
 This repository accompanies the BISTRO manuscript.
 
-**Contents:** [What a run does](#what-a-run-does) ·
-[System requirements](#system-requirements) · [Installation](#installation) ·
-[Demo](#demo) · [Instructions for use: a new dataset](#instructions-for-use-a-new-dataset) ·
-[Outputs](#outputs) · [Reproducing the manuscript results](#reproducing-the-manuscript-results) ·
-[Repository layout](#repository-layout) · [Tests](#tests) ·
-[Troubleshooting](#troubleshooting) · [License](#license)
+## Contents
 
-**Further documentation:** [installation details](docs/installation.md) ·
-[inputs and parameters](docs/usage.md) · [outputs](docs/output.md) ·
-[the runs of the manuscript](docs/manuscript.md)
+1. [What a run does](#what-a-run-does)
+2. [Repository layout](#repository-layout)
+3. [System requirements](#system-requirements)
+4. [Installation](#installation)
+5. [Demo](#demo)
+6. [Instructions for use: a new dataset](#instructions-for-use-a-new-dataset)
+7. [Outputs](#outputs)
+8. [Reproducing the manuscript results](#reproducing-the-manuscript-results)
+9. [Tests](#tests)
+10. [Troubleshooting](#troubleshooting)
+11. [License](#license)
+
+Further documentation:
+
+- [Installation details](docs/installation.md)
+- [Inputs and parameters](docs/usage.md)
+- [Outputs](docs/output.md)
+- [The runs of the manuscript](docs/manuscript.md)
 
 ---
 
@@ -76,6 +86,23 @@ and 100% most variable genes of each normalization;
 
 ---
 
+## Repository layout
+
+```
+run_BISTRO.nf       the workflow
+nextflow.config     the profiles diagnose and full
+sample_configs/     configurations of the 22 runs of the manuscript
+examples/           new_dataset.config (template), tissue_regions_example.csv, the demo,
+                    a launcher script
+bin/, utils/        the Python and R scripts of the workflow
+reference/          benchmark values of the decision summary
+envs/               the Python and R environments
+tests/              unit tests
+docs/               documentation beyond this README
+```
+
+---
+
 ## System requirements
 
 | | Tested | Expected to work |
@@ -100,36 +127,39 @@ with cells × genes:
 
 ## Installation
 
-BISTRO is a Nextflow workflow over Python and R scripts: nothing is compiled.
+BISTRO is a Nextflow workflow over Python and R scripts: nothing is compiled,
+and the commands below need no administrator rights.
 
 1. **Clone the repository**
    ```bash
    git clone https://github.com/digitalpathologybern/BISTRO.git
    cd BISTRO
    ```
-2. **Nextflow**, which needs Java 11 or newer (Debian or Ubuntu:
-   `sudo apt-get install -y openjdk-17-jre-headless`; on a cluster:
-   `module load Nextflow`)
+2. **Python environment**, with the Java that Nextflow needs
    ```bash
-   export NXF_VER=24.04.4   # the tested release; keep it set, for example in ~/.bashrc
-   curl -s https://get.nextflow.io | bash
-   chmod +x nextflow && sudo mv nextflow /usr/local/bin/
-   ```
-3. **R 4.4** (from [CRAN](https://cloud.r-project.org), the Comprehensive R
-   Archive Network, or the package manager of the system) **and the system
-   libraries** its packages load (Debian or Ubuntu)
-   ```bash
-   sudo apt-get install -y libglpk-dev libmagick++-dev libxml2-dev libcurl4-openssl-dev libssl-dev libicu-dev
-   ```
-4. **Python environment**
-   ```bash
-   conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1
+   conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1 openjdk=17
    conda activate bistro
    pip install --no-deps -r envs/requirements-lock.txt
    ```
    `--no-deps` is required: the lock file pins every package BISTRO needs at
    the version of the manuscript environment, which pip's resolver would
    otherwise change ([why](docs/installation.md#python-packages)).
+3. **Nextflow**, the workflow manager that runs BISTRO: it starts every step of
+   a run as a task, on this machine or through a cluster scheduler. This puts
+   the tested release into the environment (on a cluster,
+   `module load Nextflow` instead):
+   ```bash
+   export NXF_VER=24.04.4
+   curl -s https://get.nextflow.io | bash
+   mv nextflow "$CONDA_PREFIX/bin/"
+   conda env config vars set NXF_VER=24.04.4   # keeps this release whenever bistro is active
+   ```
+4. **R 4.4 and the libraries its packages load**: R from
+   [CRAN](https://cloud.r-project.org), the Comprehensive R Archive Network, or
+   a module on a cluster, and the development files of GLPK, ImageMagick
+   (Magick++), libxml2, libcurl, OpenSSL and ICU, from the package manager of
+   the system or as modules
+   ([package names](docs/installation.md#system-libraries)).
 5. **R packages**
    ```bash
    Rscript envs/install_R_packages.R
@@ -193,7 +223,7 @@ each check and its pass criterion.
 | Input | Required | Format |
 |---|---|---|
 | Expression | yes | a quality-controlled [SpatialData](https://spatialdata.scverse.org) zarr archive (below); BISTRO filters no cells or genes |
-| Tissue regions | yes | `.csv` with the cell IDs in its first column (or in a `cell_ID` column) and a `tissue_annotations` column, or a QuPath `.geojson`; the fixed effect of the batch-effect model |
+| Tissue regions | yes | `.csv` with the cell IDs in a `cell_ID` column (or in its first, unnamed column) and the region of each cell in a `tissue_annotations` column ([example](examples/tissue_regions_example.csv)), or a QuPath `.geojson`; the fixed effect of the batch-effect model |
 | scRNA-seq reference | for the cell types; without one, set `skip_annotation = true` | `.RData` holding `profile_matrix` (genes × cell types, mean expression on the linear scale), or a Seurat `.rds` with a `CellType` column |
 | H&E (hematoxylin and eosin) alignment | optional, for a `.geojson` drawn on a separate H&E image | 3 × 3 affine matrix, headerless CSV |
 
@@ -332,39 +362,17 @@ done
 ```
 
 The in-house configuration switches the HVG benchmark and the spatial niches
-off itself. The `process` and `executor` blocks of these configurations submit
-to the Slurm cluster of the manuscript runs and load its modules, and their
-`color_list` is a file outside the repository: replace them for your system as
-described in [docs/usage.md](docs/usage.md#running-on-a-cluster). On that
+off itself. The paths of these configurations (`zarrFile`, `scReferenceFile`,
+`tissueAnnotation`, `color_list`, `output_folder_path`, `workDir`) and their
+`process` and `executor` blocks belong to the Slurm cluster of the manuscript
+runs: repoint and replace them for your system as described in
+[docs/usage.md](docs/usage.md#running-on-a-cluster). On that
 cluster, each benchmark run took 11 to 52 hours (median 16).
 [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark)
 builds the cross-dataset tables, the reference table of the decision summary
 and the data panels of the figures from the run folders. The configurations,
 references, random seeds and launch settings are described in
 [docs/manuscript.md](docs/manuscript.md).
-
-> **Data availability.** The processed `filtered.zarr` archives, scRNA-seq
-> references and tissue annotations are deposited at
-> **[GEO accession, to be added on submission]**. The paths in
-> `sample_configs/` point at the internal locations used during development;
-> repoint `zarrFile`, `scReferenceFile`, `tissueAnnotation`,
-> `output_folder_path` and `workDir` at your copy of the deposited data.
-
----
-
-## Repository layout
-
-```
-run_BISTRO.nf       the workflow
-nextflow.config     the profiles diagnose and full
-sample_configs/     configurations of the 22 runs of the manuscript
-examples/           new_dataset.config (template), the demo, a launcher script
-bin/, utils/        the Python and R scripts of the workflow
-reference/          benchmark values of the decision summary
-envs/               the Python and R environments
-tests/              unit tests
-docs/               documentation beyond this README
-```
 
 ---
 
