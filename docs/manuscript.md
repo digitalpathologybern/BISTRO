@@ -1,13 +1,21 @@
 # The runs of the manuscript
 
-Every per-slide result of the manuscript comes from this pipeline, run once
-per dataset with the configuration in [`sample_configs/`](../sample_configs/)
-and `-profile full`. Such a run executes every stage, the batch-effect
-evaluation and the spatial niche step included; the in-house configuration
-leaves out the HVG (highly variable gene) benchmark and the niche step. The
-cross-dataset tables, the reference table of the decision summary and the data
-panels of the figures are built from the run folders by
+Every per-slide result of the BISTRO stages in the manuscript (batch effect,
+transformation, HVG (highly variable gene) selection and benchmark,
+annotation, pathway analysis, spatial niches) comes from this pipeline, run
+once per dataset with the configuration in
+[`sample_configs/`](../sample_configs/) and `-profile full`. Such a run
+executes every stage, the batch-effect evaluation and the spatial niche step
+included; the in-house configuration leaves out the HVG benchmark and the
+niche step. The cross-dataset tables, the reference table of the decision
+summary and the data panels of the figures are built from the run folders by
 [BISTRO-benchmark](https://github.com/digitalpathologybern/BISTRO-benchmark).
+The quality control that produced the input archives is not part of this
+repository (see [Inputs](usage.md#inputs)), and the other analyses of the
+manuscript, in `experiments/` of BISTRO-benchmark (among them the
+quality-control signals per field of view (FOV) of Supplementary Fig. 19, the
+custom add-on genes, the FOV provenance and the computational cost), compute
+their per-slide results there.
 The paths of the configurations are those of the cluster of the runs; how to
 run them elsewhere: [Running on a cluster](usage.md#running-on-a-cluster).
 
@@ -28,9 +36,9 @@ done
 The 21 benchmark configurations run the HVG benchmark and the niche step and
 annotate at every HVG fraction; the in-house configuration switches the two
 steps off with its own `skip_hvg_bench = true` and `skip_niche = true`. In
-practice each run was submitted on its own: a single 18k-plex dataset needs up
-to 768 GB for the scran and SpaNorm steps and writes 100 to 400 GB of
-intermediate matrices. The 21 benchmark runs finished in 11 to 52 hours of
+practice each run was submitted on its own: a single 18k-plex dataset requests
+up to 768 GB per task for the scran and SpaNorm steps and writes 100 to 400 GB
+of intermediate matrices. The 21 benchmark runs finished in 11 to 52 hours of
 elapsed time each (median 16 hours), with their tasks in parallel on a
 cluster. The `process` and `executor` blocks of the configurations, and their
 `color_list`, belong to that cluster: on another system, replace them as
