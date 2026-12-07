@@ -12,6 +12,13 @@ Benchmark phases (Methods, "HVG benchmarking", of the manuscript):
   Phase 4a  Spatial coherence      (kNN label coherence in physical space)
   Phase 4b  Marker gene AUROC      (Wilcoxon DE top-5 marker discriminability)
 
+AUROC: area under the receiver operating characteristic curve. kNN: k
+nearest neighbours. DE: differential expression.
+
+--phases 4 runs Phase 4 alone, on the same subsample, clustering and seeds as
+the full benchmark, and writes rows of the same layout with the columns of
+Phases 2a and 3 empty (the goal metrics of the pipeline).
+
 Usage
 -----
     python hvg_benchmark.py \\
@@ -20,6 +27,16 @@ Usage
         --technology CosMx \\
         --layer cpm \\
         --output_dir /path/to/output/
+
+    # Phase 4 alone, at one HVG fraction
+    python hvg_benchmark.py \\
+        --zarr /path/to/dataset.zarr \\
+        --nextflow_output /path/to/nextflow_output/ \\
+        --technology CosMx \\
+        --layer cpm \\
+        --output_dir /path/to/output/ \\
+        --phases 4 --hvg_fractions 0.75 \\
+        --reference_annotation /path/to/1.0_HVG_none_annotation.csv
 
     # List available layers
     python hvg_benchmark.py \\
@@ -285,6 +302,19 @@ def phase2a_clustering_stability(
 # result or a checkpoint without this stamp is recomputed.
 PHASE3_PROTOCOL = "shared_subsample_v2"
 PHASE3_MAX_CELLS = 50_000
+
+# The columns that Phases 2a and 3 add to a row, in the order of a benchmark
+# row. A row of a --phases 4 run carries them empty. Phase 3 does not run at
+# the fraction 1.0, so a row at 1.0 has no Phase 3 columns.
+PHASE2A_COLUMNS = (
+    "clustering_stability_median_ari", "clustering_stability_scores",
+    "clustering_stability_mc_se",
+)
+PHASE3_COLUMNS = (
+    "phase3_protocol", "phase3_n_cells", "hvg_stability",
+    "random_stability_mean", "random_stability_std",
+    "random_stability_values", "random_stability_mc_se",
+)
 
 
 def phase3_hvg_vs_random(
@@ -684,7 +714,13 @@ def run_single_layer(
     """
     Load one dataset, benchmark one normalization layer across all
     HVG fractions, checkpoint after each fraction.
+
+    cfg["phases"] = "4" runs Phase 4 alone (neither the cached PCA of Phase
+    2a nor Phases 2a and 3): the subsample, the clustering and the seeds of
+    Phase 4 are those of the full benchmark, and each row has the columns of
+    Phases 2a and 3 empty.
     """
+    phase4_only = cfg.get("phases", "all") == "4"
     log(f"{'='*60}")
     log(f"Dataset: {dataset_name}  |  Layer: {layer_name}")
     log(f"{'='*60}")
@@ -747,14 +783,16 @@ def run_single_layer(
     results: list[dict] = []
     if existing_df is not None and len(existing_df) > 0:
         # Fractions whose Phase 3 does not carry the protocol stamp are redone.
-        protocol = existing_df.get("phase3_protocol",
-                                   pd.Series(np.nan, index=existing_df.index))
-        stale = (existing_df["hvg_fraction"] < 1.0) & (protocol != PHASE3_PROTOCOL)
-        if stale.any():
-            log(f"  Phase 3 carries no stamp of the shared-subsample protocol "
-                f"for fractions {sorted(existing_df.loc[stale, 'hvg_fraction'])}; "
-                f"recomputing them")
-            existing_df = existing_df[~stale]
+        # A Phase 4 run has no Phase 3, so its rows are not checked for it.
+        if not phase4_only:
+            protocol = existing_df.get("phase3_protocol",
+                                       pd.Series(np.nan, index=existing_df.index))
+            stale = (existing_df["hvg_fraction"] < 1.0) & (protocol != PHASE3_PROTOCOL)
+            if stale.any():
+                log(f"  Phase 3 carries no stamp of the shared-subsample protocol "
+                    f"for fractions {sorted(existing_df.loc[stale, 'hvg_fraction'])}; "
+                    f"recomputing them")
+                existing_df = existing_df[~stale]
         results = existing_df.to_dict("records")
         completed_fracs = set(existing_df["hvg_fraction"].unique())
         log(f"  Resuming: fractions already done = {completed_fracs}")
@@ -802,94 +840,100 @@ def run_single_layer(
                 "transformation": trans, "hvg_fraction": frac,
                 "n_genes_selected": n_selected, "n_genes_total": adata.n_vars,
             }
+            if phase4_only:
+                skipped = PHASE2A_COLUMNS + (PHASE3_COLUMNS if frac < 1.0 else ())
+                row.update({col: np.nan for col in skipped})
 
-        # ---- Precompute PCA -----------------------------------------------
         hvg_pca = None
-        if "pca" in phase_done:
-            hvg_pca = load_pca_cache(pca_npy)
-            if hvg_pca is not None:
-                log(f"    PCA loaded from cache: {hvg_pca.shape}")
-            else:
-                log("    PCA cache file missing, recomputing...")
- 
-        if hvg_pca is None:
-            try:
-                log("    Computing PCA ...")
-                hvg_pca = compute_pca_embedding(
-                    adata, layer_name, hvg_mask, cfg["n_pcs"], seed=cfg["seed"]
-                )
-                log(f"      shape: {hvg_pca.shape}")
-                save_pca_cache(pca_npy, hvg_pca)
-                phase_done["pca"] = True
-                phase_done["_row"] = row
-                save_phase_ckpt(ph_ckpt, phase_done)
-                log("      PCA cached to disk")
-            except Exception as e:
-                log(f"      ERROR: {e}")
-
-        # ---- Phase 2a: Clustering stability --------------------------------
-        if "phase2a" not in phase_done:
-            try:
-                log("    Phase 2a: Clustering stability ...")
-                stab_med, stab_all = phase2a_clustering_stability(
-                    adata, layer_name, hvg_mask, cfg, pca_embedding=hvg_pca,
-                )
-                row["clustering_stability_median_ari"] = stab_med
-                row["clustering_stability_scores"] = json.dumps(
-                    [round(s, 4) for s in stab_all[:50]]
-                )
-                if stab_all:
-                    mc_se = np.std(stab_all) / np.sqrt(len(stab_all))
-                    row["clustering_stability_mc_se"] = round(mc_se, 6)
-                log(f"      median ARI = {stab_med:.4f}")
- 
-                phase_done["phase2a"] = True
-                phase_done["_row"] = row
-                save_phase_ckpt(ph_ckpt, phase_done)
-            except Exception as e:
-                log(f"      ERROR 2a: {e}")
-                row["clustering_stability_median_ari"] = np.nan
+        if phase4_only:
+            log("    Phases 2a and 3: not run (--phases 4)")
         else:
-            log("    Phase 2a: skipped (checkpoint)")
-
-        # ---- Phase 3: HVG vs random (skip for frac=1.0) -------------------
-        if frac < 1.0 and phase_done.get("phase3_protocol") != PHASE3_PROTOCOL:
-            try:
-                log("    Phase 3: HVG vs. random control ...")
-                p3_ckpt = frac_tmp / "phase_checkpoints" / f"{layer_safe}_frac{frac:.2f}_phase3.json"
-                hvg_stab, rand_stabs = phase3_hvg_vs_random(
-                    adata, layer_name, frac, hvg_mask, cfg,
-                    phase3_ckpt_path=p3_ckpt,
-                )
-                row["phase3_protocol"] = PHASE3_PROTOCOL
-                row["phase3_n_cells"] = min(adata.n_obs, PHASE3_MAX_CELLS)
-                row["hvg_stability"] = hvg_stab
-                row["random_stability_mean"] = float(np.nanmean(rand_stabs))
-                row["random_stability_std"] = float(np.nanstd(rand_stabs))
-                row["random_stability_values"] = json.dumps(
-                    [round(s, 4) for s in rand_stabs if not np.isnan(s)]
-                )
-                valid_rs = [s for s in rand_stabs if not np.isnan(s)]
-                if valid_rs:
-                    row["random_stability_mc_se"] = float(
-                        np.std(valid_rs) / np.sqrt(len(valid_rs))
-                    )
-                log(f"      HVG={hvg_stab:.4f}, "
-                    f"Random={np.nanmean(rand_stabs):.4f} "
-                    f"+/- {np.nanstd(rand_stabs):.4f}")
+            # ---- Precompute PCA -----------------------------------------------
+            if "pca" in phase_done:
+                hvg_pca = load_pca_cache(pca_npy)
+                if hvg_pca is not None:
+                    log(f"    PCA loaded from cache: {hvg_pca.shape}")
+                else:
+                    log("    PCA cache file missing, recomputing...")
  
-                phase_done["phase3"] = True
-                phase_done["phase3_protocol"] = PHASE3_PROTOCOL
-                phase_done["_row"] = row
-                save_phase_ckpt(ph_ckpt, phase_done)
+            if hvg_pca is None:
+                try:
+                    log("    Computing PCA ...")
+                    hvg_pca = compute_pca_embedding(
+                        adata, layer_name, hvg_mask, cfg["n_pcs"], seed=cfg["seed"]
+                    )
+                    log(f"      shape: {hvg_pca.shape}")
+                    save_pca_cache(pca_npy, hvg_pca)
+                    phase_done["pca"] = True
+                    phase_done["_row"] = row
+                    save_phase_ckpt(ph_ckpt, phase_done)
+                    log("      PCA cached to disk")
+                except Exception as e:
+                    log(f"      ERROR: {e}")
 
-                # Clean Phase 3 sub-checkpoint
-                if p3_ckpt.exists():
-                    p3_ckpt.unlink()
-            except Exception as e:
-                log(f"      ERROR 3: {e}")
-        elif frac < 1.0:
-            log("    Phase 3: skipped (checkpoint)")
+            # ---- Phase 2a: Clustering stability --------------------------------
+            if "phase2a" not in phase_done:
+                try:
+                    log("    Phase 2a: Clustering stability ...")
+                    stab_med, stab_all = phase2a_clustering_stability(
+                        adata, layer_name, hvg_mask, cfg, pca_embedding=hvg_pca,
+                    )
+                    row["clustering_stability_median_ari"] = stab_med
+                    row["clustering_stability_scores"] = json.dumps(
+                        [round(s, 4) for s in stab_all[:50]]
+                    )
+                    if stab_all:
+                        mc_se = np.std(stab_all) / np.sqrt(len(stab_all))
+                        row["clustering_stability_mc_se"] = round(mc_se, 6)
+                    log(f"      median ARI = {stab_med:.4f}")
+ 
+                    phase_done["phase2a"] = True
+                    phase_done["_row"] = row
+                    save_phase_ckpt(ph_ckpt, phase_done)
+                except Exception as e:
+                    log(f"      ERROR 2a: {e}")
+                    row["clustering_stability_median_ari"] = np.nan
+            else:
+                log("    Phase 2a: skipped (checkpoint)")
+
+            # ---- Phase 3: HVG vs random (skip for frac=1.0) -------------------
+            if frac < 1.0 and phase_done.get("phase3_protocol") != PHASE3_PROTOCOL:
+                try:
+                    log("    Phase 3: HVG vs. random control ...")
+                    p3_ckpt = frac_tmp / "phase_checkpoints" / f"{layer_safe}_frac{frac:.2f}_phase3.json"
+                    hvg_stab, rand_stabs = phase3_hvg_vs_random(
+                        adata, layer_name, frac, hvg_mask, cfg,
+                        phase3_ckpt_path=p3_ckpt,
+                    )
+                    row["phase3_protocol"] = PHASE3_PROTOCOL
+                    row["phase3_n_cells"] = min(adata.n_obs, PHASE3_MAX_CELLS)
+                    row["hvg_stability"] = hvg_stab
+                    row["random_stability_mean"] = float(np.nanmean(rand_stabs))
+                    row["random_stability_std"] = float(np.nanstd(rand_stabs))
+                    row["random_stability_values"] = json.dumps(
+                        [round(s, 4) for s in rand_stabs if not np.isnan(s)]
+                    )
+                    valid_rs = [s for s in rand_stabs if not np.isnan(s)]
+                    if valid_rs:
+                        row["random_stability_mc_se"] = float(
+                            np.std(valid_rs) / np.sqrt(len(valid_rs))
+                        )
+                    log(f"      HVG={hvg_stab:.4f}, "
+                        f"Random={np.nanmean(rand_stabs):.4f} "
+                        f"+/- {np.nanstd(rand_stabs):.4f}")
+ 
+                    phase_done["phase3"] = True
+                    phase_done["phase3_protocol"] = PHASE3_PROTOCOL
+                    phase_done["_row"] = row
+                    save_phase_ckpt(ph_ckpt, phase_done)
+
+                    # Clean Phase 3 sub-checkpoint
+                    if p3_ckpt.exists():
+                        p3_ckpt.unlink()
+                except Exception as e:
+                    log(f"      ERROR 3: {e}")
+            elif frac < 1.0:
+                log("    Phase 3: skipped (checkpoint)")
         
         # ---- Phase 4: Biological coherence ---------------------------------
         if "phase4" not in phase_done:
@@ -1021,6 +1065,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "Nextflow work directory changes. If not provided, "
                         "checkpoints are written inside --output_dir (only "
                         "useful if that path is persistent).")
+    p.add_argument("--phases", choices=["all", "4"], default="all",
+                   help="'all': Phases 2a, 3, 4a and 4b. '4': Phase 4 alone "
+                        "(spatial coherence and marker AUROC) on the same "
+                        "subsample, clustering and seeds, with the columns "
+                        "of Phases 2a and 3 left empty; give such a run its "
+                        "own --checkpoint_dir, since a full run would resume "
+                        "from its rows.")
     p.add_argument("--reference_annotation", default=None,
                    help="Path to InSituType annotation CSV for the reference "
                         "pipeline (e.g. 'none' normalization, 100%% HVG). "
@@ -1070,6 +1121,7 @@ def main() -> None:
         "hvg_fractions":        args.hvg_fractions,
         "n_jobs":               args.n_jobs,
         "n_bootstrap_phase3":   args.n_bootstrap_phase3,
+        "phases":               args.phases,
     }
 
     log(f"Config:\n{json.dumps(cfg, indent=2)}")
