@@ -931,6 +931,68 @@ process hvg_benchmark {
     """
 }
 
+// 12b. Goal metrics: Phase 4 of the HVG benchmark alone, the spatial
+//      coherence and the marker AUROC (area under the receiver operating
+//      characteristic curve) of each normalization layer, for the report
+//      section "Normalization by analysis goal". One task per layer, at the
+//      configured HVG threshold only. Runs when the HVG benchmark is skipped
+//      and skip_goal_metrics = false (the benchmark computes the same metrics
+//      when it runs), with the subsample, clustering, seeds and reference
+//      labels of the benchmark. The rows have the layout of the benchmark
+//      checkpoints, with the columns of Phases 2a and 3 empty.
+process goal_metrics {
+    label 'python_process'
+
+    input:
+    path zarrFile
+    val nextflowOutputPath
+    val technology
+    val datasetName
+    val layerName
+    val hvgFraction
+    val outputDir
+    path referenceAnnotation
+    path _hvgDone
+
+    output:
+    path "$outputDir/checkpoints/*.csv"
+
+    publishDir "${params.output_folder_path}", mode: 'copy'
+
+    script:
+    """
+    mkdir -p $outputDir/checkpoints
+    PUB="${params.output_folder_path}/$outputDir"
+    FRAC=\$(printf "%.2f" ${hvgFraction})
+    if [ "${params.restore_published}" = "true" ] && \
+       ls "\$PUB"/checkpoints/${layerName}_\${FRAC}.csv 1>/dev/null 2>&1; then
+        ln -s "\$PUB"/checkpoints/${layerName}_\${FRAC}.csv $outputDir/checkpoints/
+        echo "Restored ${layerName}_\${FRAC} from published output"
+    else
+        export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
+        # Per-task node-local numba cache, as in hvg_benchmark
+        export NUMBA_CACHE_DIR="\${TMPDIR:-/tmp}/numba_cache_\${SLURM_JOB_ID:-\$\$}"
+        mkdir -p "\$NUMBA_CACHE_DIR"
+        python ${projectDir}/bin/evaluation/hvg_benchmark.py \\
+            --phases 4 \\
+            --zarr $zarrFile \\
+            --nextflow_output "$nextflowOutputPath" \\
+            --technology $technology \\
+            --dataset_name "$datasetName" \\
+            --layer $layerName \\
+            --output_dir $outputDir \\
+            --checkpoint_dir "${params.output_folder_path}/${params.outputEval}/goal_metrics" \\
+            --subsample_frac ${params.hvg_subsample_frac} \\
+            --k_neighbors ${params.hvg_k_neighbors} \\
+            --resolution ${params.hvg_resolution} \\
+            --seed ${params.hvg_seed} \\
+            --hvg_fractions $hvgFraction \\
+            --reference_annotation $referenceAnnotation \\
+            --n_jobs ${task.cpus}
+    fi
+    """
+}
+
 // 13. Cell Type Annotation Agreement
 //     Runs AFTER InSituType annotation is complete.
 //     Computes pairwise ARI between normalization methods.
@@ -981,7 +1043,9 @@ process annotation_agreement {
 //     live beside the evaluation tree, so their folder is passed explicitly;
 //     their files are also an input of the process, so that the report never
 //     starts before the pathway step has finished (without the HVG benchmark,
-//     nothing else would hold it).
+//     nothing else would hold it). skipGoalMetrics is 'false' only when the
+//     goal metrics ran in this run (evaluation/goal_metrics/); when the HVG
+//     benchmark runs, the same metrics are in its own checkpoints.
 process generate_report {
     label 'python_process'
 
@@ -994,6 +1058,7 @@ process generate_report {
     val skipPathway
     val skipBatchEffect
     val skipNiche
+    val skipGoalMetrics
     val fovSignalsFlag
     val reportHvgThreshold
     val normalizations
@@ -1005,6 +1070,7 @@ process generate_report {
     path _ariDone
     path _pathwayDone
     path _nicheDone
+    path _goalMetricsDone
 
     output:
     path "$outputHtml"
@@ -1027,6 +1093,7 @@ process generate_report {
         --skip_pathway $skipPathway \\
         --skip_batch_effect $skipBatchEffect \\
         --skip_niche $skipNiche \\
+        --skip_goal_metrics $skipGoalMetrics \\
         --fov_signals $fovSignalsFlag \\
         --hvg_threshold $reportHvgThreshold \\
         --normalizations "$normalizations" \\
@@ -1074,8 +1141,9 @@ params.normalizations = params.containsKey('normalizations') ? params.normalizat
 // nextflow.config is applied before the -c config files and cannot read their
 // hvg_fractions or hvgThreshold. When the HVG benchmark runs without a
 // referenceAnnotation, 1.0 is added automatically: its reference labels are
-// the annotation of the none layer at 1.0. HVG selection itself and the
-// UpSet plot keep hvg_fractions.
+// the annotation of the none layer at 1.0; so it is when the goal metrics run
+// (skip_goal_metrics = false with the benchmark skipped), for the same
+// reason. HVG selection itself and the UpSet plot keep hvg_fractions.
 params.annotation_fractions = params.containsKey('annotation_fractions') ? params.annotation_fractions : 'threshold'
 
 // Number of negative-control features of the panel (probes or blank barcodes)
@@ -1102,6 +1170,14 @@ params.skip_hvg_bench  = params.containsKey('skip_hvg_bench')  ? params.skip_hvg
 // decision blocks that depend on it as skipped by configuration, and reads
 // no batch-effect file an earlier configuration left in the run folder.
 params.skip_batch_effect = params.containsKey('skip_batch_effect') ? params.skip_batch_effect : false
+// skip_goal_metrics = false computes the goal metrics, the spatial coherence
+// and the marker AUROC (area under the receiver operating characteristic
+// curve) of each normalization layer at hvgThreshold, when the HVG benchmark
+// is skipped: Phase 4 of bin/evaluation/hvg_benchmark.py alone, for the report
+// section "Normalization by analysis goal". Default true (off); the profile
+// diagnose sets it. When the benchmark runs, it computes these metrics itself
+// and the step does not run.
+params.skip_goal_metrics = params.containsKey('skip_goal_metrics') ? params.skip_goal_metrics : true
 // Optional FOV order file of the batch-effect evaluation (CSV with the columns
 // fov and order); empty: the FOV index is the rank of the FOV identifier.
 params.fovOrderPath = params.containsKey('fovOrderPath') ? params.fovOrderPath : ''
@@ -1170,6 +1246,14 @@ workflow {
     skip_hvg_bench    = params.skip_hvg_bench ?: false
     skip_batch_effect = params.skip_batch_effect ?: false
     skip_niche        = params.skip_niche ?: false
+    skip_goal_metrics = params.skip_goal_metrics.toString().toBoolean()
+    // The goal metrics run only without the HVG benchmark, which computes
+    // the same metrics on its own.
+    run_goal_metrics  = skip_hvg_bench && !skip_goal_metrics
+    if (!skip_goal_metrics && !skip_hvg_bench) {
+        log.info "skip_goal_metrics = false: the HVG benchmark runs and computes the goal metrics " +
+                 "(spatial coherence, marker AUROC) itself; the goal_metrics step does not run"
+    }
 
     // ---- Per-FOV quality-control signal diagnostic ----
     // Part of the full configuration only. The profile in use cannot be
@@ -1240,6 +1324,25 @@ workflow {
                   "That output is unavailable because skip_annotation = true. Either set " +
                   "skip_annotation = false, or set params.referenceAnnotation to an existing " +
                   "annotation CSV, or set skip_hvg_bench = true."
+        }
+    }
+    // The goal metrics take the same reference labels for their marker AUROC.
+    if (run_goal_metrics) {
+        if (referenceAnnotation) {
+            if (!file(referenceAnnotation).exists()) {
+                error "params.referenceAnnotation = '${referenceAnnotation}' does not exist. " +
+                      "Point it at an InSituType-style annotation CSV (cell IDs in the index, " +
+                      "labels in a 'sup.clust' column), or unset it to derive the reference " +
+                      "from the pipeline's own annotation step."
+            }
+        }
+        else if (skip_annotation) {
+            error "The goal metrics (skip_goal_metrics = false) need a reference cell-type annotation " +
+                  "for their marker AUROC, which is normally taken from the InSituType output for " +
+                  "the \"none\" normalization at 100% HVG. That output is unavailable because " +
+                  "skip_annotation = true. Either set skip_annotation = false, or set " +
+                  "params.referenceAnnotation to an existing annotation CSV, or set " +
+                  "skip_goal_metrics = true."
         }
     }
 
@@ -1330,6 +1433,16 @@ workflow {
         annoFracs.add('1.0')
         log.info "annotation_fractions: 1.0 added to '${annoSetting}' because the HVG benchmark runs " +
                  "without a referenceAnnotation and takes the 1.0 none-layer annotation as its reference labels"
+    }
+    if (run_goal_metrics && !referenceAnnotation && !annoFracs.contains('1.0')) {
+        if (!hvgFracKeys.contains('1.0')) {
+            error "hvg_fractions ('${params.hvg_fractions}') must include 1.0 when the goal metrics run " +
+                  "(skip_goal_metrics = false) without a referenceAnnotation: their reference labels are " +
+                  "the annotation of the none layer at 1.0 (the full gene set)."
+        }
+        annoFracs.add('1.0')
+        log.info "annotation_fractions: 1.0 added to '${annoSetting}' because the goal metrics run " +
+                 "without a referenceAnnotation and take the 1.0 none-layer annotation as their reference labels"
     }
     annoFracs = annoFracs.sort { Double.parseDouble(it) }
     log.info "HVG selection at ${hvgFracKeys.join(' ')}; annotation and pathway at ${annoFracs.join(' ')}"
@@ -1481,8 +1594,9 @@ workflow {
     // ========================================================================
     // STEP 8: Cell type annotation (InSituType, at the annotation fractions)
     // ========================================================================
-    // Reference annotation eventually handed to hvg_benchmark. Declared here,
-    // outside the skip_annotation block, so it is always in scope for STEP 12.
+    // Reference annotation eventually handed to hvg_benchmark or goal_metrics.
+    // Declared here, outside the skip_annotation block, so it is always in
+    // scope for STEP 12 and STEP 12b.
     // An explicit params.referenceAnnotation wins; otherwise it is derived from
     // the annotation outputs below.
     referenceAnnotationPath = referenceAnnotation ? file(referenceAnnotation) : null
@@ -1576,6 +1690,32 @@ workflow {
     }
 
     // ========================================================================
+    // STEP 12b: Goal metrics (Phase 4 of the HVG benchmark alone, per layer,
+    //           at the configured HVG threshold)
+    // ========================================================================
+    // Runs only when the HVG benchmark is skipped and skip_goal_metrics =
+    // false; the reference labels are those of the benchmark
+    // (referenceAnnotationPath, resolved at STEP 8). Default: empty channel,
+    // so generate_report still has something to consume for its
+    // `_goalMetricsDone` input.
+    goalMetricsCollected = Channel.empty().collect()
+
+    if (run_goal_metrics) {
+        goalMetricsResults = goal_metrics(
+            zarrFile,
+            nextflowOutputPath,
+            technology,
+            datasetName,
+            layerNamesChannel,
+            thresholdKey,
+            outputEval + '/goal_metrics',
+            referenceAnnotationPath,
+            hvgCollected
+        )
+        goalMetricsCollected = goalMetricsResults.collect()
+    }
+
+    // ========================================================================
     // STEP 13: Annotation Agreement
     // ========================================================================
     // Default: empty channel when the annotation step is skipped, so
@@ -1608,6 +1748,7 @@ workflow {
         skip_pathway ? 'true' : 'false',
         skip_batch_effect ? 'true' : 'false',
         skip_niche ? 'true' : 'false',
+        run_goal_metrics ? 'false' : 'true',
         fov_signals ? 'true' : 'false',
         thresholdKey,
         norms.join(' '),
@@ -1618,6 +1759,7 @@ workflow {
         hvgBenchCollected.ifEmpty([]),
         ariCollected.ifEmpty([]),
         pathwayDone.ifEmpty([]),
-        nicheCollected.ifEmpty([])
+        nicheCollected.ifEmpty([]),
+        goalMetricsCollected.ifEmpty([])
     )
 }
