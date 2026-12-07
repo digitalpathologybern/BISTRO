@@ -389,7 +389,7 @@ pip install pytest
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests
 ```
 
-The 77 unit tests run on synthetic data, without network access, in one to two
+The 104 unit tests run on synthetic data, without network access, in one to two
 minutes; the three thread variables keep them fast on machines with many
 cores.
 

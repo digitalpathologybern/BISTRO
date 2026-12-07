@@ -30,7 +30,9 @@ named in the config:
 │                                        #   (*_HVG_CellAtlas.csv) retained by the HVGs of each normalization
 ├── plots/                               # UpSet plots of the HVG selections; pathway plots in plots/pathway/
 └── evaluation/
-    ├── batch_effect/                    # per-layer summary (class, status, OLS and MELM), random intercepts, FOV summary
+    ├── batch_effect/                    # per-layer summary (class, status, OLS and MELM), random intercepts, FOV summary;
+    │                                    #   *_cell_overview.csv: cell_ID, x, y, tissue, FOV and library size of at most
+    │                                    #   50,000 cells, the positions of the maps of the report
     │   ├── *_fov_signals.csv            # only with fovSignals.enabled = true under -profile full:
     │   ├── *_signal_drift_summary.csv   #   per-FOV signal table, one row per signal (FOV effect, drift,
     │   └── *_signal_intercepts.csv      #   correlation with library size), per-FOV series of each signal
