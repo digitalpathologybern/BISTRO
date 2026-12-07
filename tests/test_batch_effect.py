@@ -602,10 +602,10 @@ def _fake_bootstrap(df, formula, group_col, n_boot=200, **kwargs):
 
 
 def _run_pipeline(monkeypatch, slide, out_dir, norm_map, version='v-test-1',
-                  n_boot_override=0, **kwargs):
+                  n_boot_override=0, sdata=None, **kwargs):
     import batch_effect as be
     obs, counts = slide[0], slide[1]
-    sd = _fake_sdata(obs, counts)
+    sd = sdata if sdata is not None else _fake_sdata(obs, counts)
     monkeypatch.setattr(be, 'load_spatialdata', lambda path: sd)
     monkeypatch.setattr(be, 'load_fov_from_metadata', lambda *a, **k: None)
     monkeypatch.setattr(be, 'load_tissue_annotations', lambda *a, **k: None)
@@ -710,6 +710,50 @@ def test_checkpoints_are_reused_only_on_the_same_code_version(
     assert printed.count('loading and skipping recomputation') == 1
     assert list(again['layer']) == ['cp10k', 'none']
     assert not list((out_dir / 'checkpoints').glob('*.tmp'))
+
+
+def test_cell_overview_carries_the_ids_of_the_annotation_and_niche_tables(
+        monkeypatch, slide, tmp_path):
+    """The overview holds one row per cell (below 50,000 cells) with the obs
+    index as cell_ID, first; the other columns are read by name."""
+    obs, counts, layers, norm_map = slide
+    rng = np.random.default_rng(SEED)
+    sd = _fake_sdata(obs, counts)
+    tbl = sd.tables['filtered']
+    tbl.obs['x_global_um'] = rng.uniform(0.0, 4000.0, tbl.n_obs)
+    tbl.obs['y_global_um'] = rng.uniform(0.0, 3000.0, tbl.n_obs)
+    out_dir = tmp_path / 'batch_effect'
+    _run_pipeline(monkeypatch, slide, out_dir, {'none': norm_map['none']}, sdata=sd)
+
+    ov = pd.read_csv(out_dir / 'synthetic_cell_overview.csv', dtype={'cell_ID': str})
+    assert list(ov.columns) == ['cell_ID', 'x', 'y', 'tissue', 'fov', 'library_size']
+    assert list(ov['cell_ID']) == list(obs.index)
+    by_id = ov.set_index('cell_ID')
+    assert np.allclose(by_id['x'], tbl.obs.loc[by_id.index, 'x_global_um'])
+    assert np.allclose(by_id['y'], tbl.obs.loc[by_id.index, 'y_global_um'])
+    assert (by_id['tissue'] == obs.loc[by_id.index, 'tissue_annotations']).all()
+    assert (by_id['fov'] == obs.loc[by_id.index, 'fov']).all()
+    assert np.allclose(by_id['library_size'], counts.loc[by_id.index].sum(axis=1))
+
+    # an annotation table keyed by its index, as run_insitutype.R writes it, and
+    # a niche label table with a cell_ID column, as niche_identification.py
+    # writes it, both match every cell of the overview
+    labels = pd.Series(np.where(rng.random(len(obs)) < 0.5, 'T cell', 'tumour'),
+                       index=obs.index)
+    labels.to_frame('sup.clust').to_csv(tmp_path / '0.75_HVG_none_annotation.csv')
+    annotation = pd.read_csv(tmp_path / '0.75_HVG_none_annotation.csv', index_col=0)
+    annotation.index = annotation.index.astype(str)
+    assert annotation['sup.clust'].reindex(ov['cell_ID']).notna().all()
+    pd.DataFrame({'cell_ID': obs.index, 'niche': rng.integers(0, 4, len(obs))}).to_csv(
+        tmp_path / 'synthetic_niche_labels_none_lambda0.2_res0.5.csv', index=False)
+    niches = pd.read_csv(tmp_path / 'synthetic_niche_labels_none_lambda0.2_res0.5.csv',
+                         dtype={'cell_ID': str})
+    assert len(ov.merge(niches, on='cell_ID', how='inner')) == len(ov)
+
+    # the report's readers take the columns by name
+    import generate_report as gr
+    assert gr.plot_cell_overview(ov) is not None
+    assert 'Cells plotted' in gr.build_diagnostics_table(ov)
 
 
 def test_code_version_is_the_git_hash_or_the_module_constant():

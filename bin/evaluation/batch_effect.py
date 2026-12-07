@@ -1977,6 +1977,11 @@ def run_batch_effect_pipeline(
         cell_overview = adata.obs[overview_cols + ['tissue_annotations']
                                   + extra].copy()
         cell_overview.columns = ['x', 'y', 'tissue'] + extra
+        # cell_ID, first: the obs index, the identifiers of the annotation
+        # tables (their index) and of the niche label tables (their cell_ID
+        # column), so that the report can map cell types and niches onto
+        # these cells.
+        cell_overview.insert(0, 'cell_ID', adata.obs.index.astype(str).to_numpy())
 
         ls_col = next((c for c in ['nCount_RNA', 'total_counts']
                        if c in adata.obs.columns), None)
