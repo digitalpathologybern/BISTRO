@@ -53,10 +53,11 @@ PREPROCESSING  filtered.zarr ─► FOV assignment ─► 11 normalizations ─�
 DIAGNOSTICS    for each normalization:
                • FOV batch effect: linear and mixed-effects models with a FOV random effect
                • variance stabilization: mean-variance behaviour
-               • HVG benchmark: clustering stability and coherence per HVG fraction   (full)
                • pathway representation of the selected HVGs
                • cell types with InSituType, and their agreement between normalizations
-               • spatial niches with BANKSY, and four niche diagnostics                (full)
+               • goal metrics: spatial coherence and marker AUROC          (full; diagnose: optional)
+               • HVG benchmark: clustering stability per HVG fraction      (full)
+               • spatial niches with BANKSY, and four niche diagnostics    (full; diagnose: optional)
 
 DECISION       BISTRO_report.html: every diagnostic, opened by a decision summary
 ```
@@ -77,12 +78,105 @@ Two configurations ship as Nextflow profiles:
 
 | Profile | Runs | Tasks | Use |
 |---|---|---|---|
-| `diagnose` | every diagnostic except the HVG benchmark and the spatial niches; cell types on the 75% most variable genes (`hvgThreshold`); the spatial niches and the goal metrics can be switched on ([Run](#3-run)) | 33 | the first run on a new dataset |
+| `diagnose` | every diagnostic except the HVG benchmark, the goal metrics and the spatial niches; cell types on the 75% most variable genes (`hvgThreshold`); the goal metrics and the spatial niches can be switched on ([The diagnostic steps](#the-diagnostic-steps)) | 33 | the first run on a new dataset |
 | `full` | adds the HVG benchmark and the spatial niches; cell types at every HVG fraction | 108 | comparing normalizations in depth; the 21 benchmark runs of the manuscript |
 
 Task counts are for 11 normalizations and 5 HVG fractions (the 10, 25, 50, 75
 and 100% most variable genes of each normalization;
 [breakdown](docs/usage.md#profiles)).
+
+### The diagnostic steps
+
+Each diagnostic step fills one section of the report. `diagnose` runs the
+steps that a first look at a new dataset needs and leaves the more expensive
+ones off. The switch of the last column turns a step off (`true`) or on
+(`false`), in the dataset config or on the command line, whatever the
+profile.
+
+| Step | Report section | `diagnose` | `full` | Switch |
+|---|---|---|---|---|
+| FOV batch effect | FOV batch effect | on | on | `skip_batch_effect` |
+| Variance stabilization | Variance stabilization | on | on | none, always runs |
+| HVG selection | used by the steps below | on, every HVG fraction | on, every HVG fraction | none, always runs |
+| Cell typing | Cell typing | on, at `hvgThreshold` | on, at every HVG fraction | `skip_annotation` |
+| Pathway representation | Normalization by analysis goal | on, at `hvgThreshold` | on, at every HVG fraction | `skip_pathway` |
+| Goal metrics | Normalization by analysis goal | off, optional | inside the HVG benchmark | `skip_goal_metrics` |
+| HVG benchmark | HVG selection | off | on | `skip_hvg_bench` |
+| Spatial niches | Spatial niches | off, optional | on | `skip_niche` |
+
+What each step computes, for every normalization:
+
+- **FOV batch effect.** A mixed-effects linear model (MELM) of the library
+  size of each cell, with its tissue region as fixed effect and a random
+  intercept per FOV, compared with the same model without the FOV term
+  (likelihood-ratio test and ΔBIC, the difference in Bayesian information
+  criterion); then the drift of the FOV intercepts along the FOV order. The
+  report writes the model fitted to each normalization as a formula.
+  Normalizations that give every cell the same total (`cpm`, `cp10k`,
+  `cp100`, and `scran` when its size factors are proportional to library
+  size) leave no library-size variability to model; the two Pearson-residual
+  normalizations are modelled on the mean residual of each cell.
+- **Variance stabilization.** For each transformation of each normalization,
+  how much the variance of a gene still depends on its mean expression (the
+  binned coefficient of variation), and how much the first principal
+  component follows expression level.
+- **HVG selection.** The highly variable genes at each fraction of
+  `hvg_fractions`. The steps below work on them; under `diagnose` on the
+  fraction `hvgThreshold` (the 75% most variable genes by default).
+- **Cell typing.** InSituType assigns each cell a type from the scRNA-seq
+  reference, on the raw counts restricted to the HVGs of each normalization;
+  the adjusted Rand index (ARI) between the cell types of every pair of
+  normalizations measures how much the normalization changes them. The
+  report names the reference and maps the cell types of each normalization.
+- **Pathway representation.** The share of each MSigDB (Molecular Signatures
+  Database) Hallmark gene set that the HVGs of each normalization retain; a
+  normalization is scored by the share of gene sets whose retention departs
+  from that of the other normalizations by more than 1.5 standard
+  deviations.
+- **Goal metrics.** The two measures with which the report compares the
+  normalizations by analysis goal:
+  - *spatial coherence*, for spatial domains and neighbourhoods: the cells
+    are clustered (Leiden) on the HVGs of the normalization, and the measure
+    is the share of the 15 nearest spatial neighbours of a cell
+    (`hvg_k_neighbors`) that fall in its own cluster, averaged over the cells;
+  - *marker AUROC*, for cell typing and marker discovery: how well the five
+    top marker genes of each reference cell type separate that type from the
+    other cells (AUROC, the area under the receiver operating characteristic
+    curve), averaged over the types. The reference cell types are those of
+    the raw counts (`none`) at 100% HVGs, or `referenceAnnotation` when it
+    is set.
+
+  They are phase 4 of the HVG benchmark. Under `full` the benchmark computes
+  them at every HVG fraction. Under `diagnose`, `skip_goal_metrics = false`
+  computes them alone, at `hvgThreshold`, with the subsample, clustering and
+  seeds of the benchmark, so their values equal those of the benchmark at
+  that fraction; without `referenceAnnotation` it also runs the cell typing
+  at 100% HVGs to obtain the reference cell types.
+- **HVG benchmark.** For each normalization and HVG fraction: the stability
+  of the Leiden clusters when the cells are resampled (bootstrap ARI), the
+  gain in stability over random gene sets of the same size, and the goal
+  metrics. It is the most expensive step: 55 of the 108 tasks of `full`.
+- **Spatial niches.** BANKSY clusters the cells into spatial niches on their
+  own expression and that of their neighbours, over a grid of the weight of
+  the neighbours (lambda) and the clustering resolution. The niches are
+  scored on their spatial continuity, their agreement between
+  normalizations and, unless the tissue regions are computational
+  (`regions_are_computational = true`), their enrichment within the regions
+  and how much they follow the FOVs. The report maps the niches of each
+  normalization.
+
+To switch the optional steps on under `diagnose`, add them on the command
+line
+
+```bash
+nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose --skip_goal_metrics false --skip_niche false
+```
+
+or set `skip_goal_metrics = false` and `skip_niche = false` in the `params`
+block of the dataset config. The goal metrics add one task per
+normalization to the 33 of `diagnose`, and, without `referenceAnnotation`, the
+cell typing and the pathway step at 100% HVGs (13 tasks in all); the spatial
+niches add 12 ([breakdown](docs/usage.md#profiles)).
 
 ---
 
@@ -312,13 +406,10 @@ conda activate bistro
 nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
 ```
 
-Start with `diagnose`; run `full` as well to compare the normalizations
-through the HVG benchmark and the spatial niches. Without the benchmark,
-`diagnose` can add the spatial niches (`--skip_niche false`) and the goal
-metrics (`--skip_goal_metrics false`): the spatial coherence and the marker
-AUROC (area under the receiver operating characteristic curve) of each
-normalization, which the report uses to compare the normalizations by
-analysis goal ([Profiles](docs/usage.md#profiles)). Running the same command
+Start with `diagnose`; add the goal metrics and the spatial niches to it
+when the analysis needs them, or run `full` to compare the normalizations in
+depth through the HVG benchmark
+([The diagnostic steps](#the-diagnostic-steps)). Running the same command
 again restores the steps whose outputs are already in the output folder
 instead of recomputing them; after changing a parameter, use a new
 `output_folder_path` or set `restore_published = false`.
