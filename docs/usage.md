@@ -19,7 +19,7 @@ the niche step.
 [Profiles](#profiles) · [FOV assignment](#fov-assignment) ·
 [FOV order file](#fov-order-file) ·
 [Per-FOV quality-control signals](#per-fov-quality-control-signals) ·
-[Spatial niches](#spatial-niches) ·
+[Spatial niches](#spatial-niches) · [Goal metrics](#goal-metrics) ·
 [Negative controls and the InSituType background](#negative-controls-and-the-insitutype-background) ·
 [Reference annotation for the HVG benchmark](#reference-annotation-for-the-hvg-benchmark) ·
 [Running on a cluster](#running-on-a-cluster) ·
@@ -232,9 +232,9 @@ params {
     // HVG fractions at which InSituType annotation and the pathway analysis
     // run: a subset of hvg_fractions containing hvgThreshold, or 'threshold'
     // (hvgThreshold only, the default) or 'all' (every fraction of
-    // hvg_fractions). 1.0 is added automatically when the HVG benchmark runs
-    // without a referenceAnnotation. The profiles set it; a value here
-    // overrides them, so leave it commented when you use them.
+    // hvg_fractions). 1.0 is added automatically when the HVG benchmark or
+    // the goal metrics run without a referenceAnnotation. The profiles set
+    // it; a value here overrides them, so leave it commented when you use them.
     // annotation_fractions = 'threshold'
 
     n_boot_ci            = 200     // bootstrap draws for the intervals of τ² and of the
@@ -274,7 +274,8 @@ params {
     // ── Reference annotation (marker-gene AUROC of the HVG benchmark) ────
     // Optional. Leave empty to use the pipeline's own InSituType output for
     // the `none` normalization at 100% HVG. Must be set to an existing
-    // annotation CSV when skip_annotation = true and skip_hvg_bench = false.
+    // annotation CSV when skip_annotation = true and skip_hvg_bench = false,
+    // or skip_goal_metrics = false.
     referenceAnnotation = ''
 
     // ── Benchmark values of the decision summary ────────────────────────
@@ -285,6 +286,8 @@ params {
     skip_pathway    = false
     // skip_hvg_bench = false      // set by the profiles (diagnose: true,
                                    // full: false); a value here overrides them
+    // skip_goal_metrics = true    // false: the goal metrics without the HVG
+                                   // benchmark (see "Goal metrics")
     skip_batch_effect = false      // true leaves the batch-effect evaluation
                                    // out of the run
     restore_published = true       // restore a step whose outputs already exist
@@ -302,16 +305,29 @@ only fraction the annotation agreement reads.
 [`nextflow.config`](../nextflow.config) defines two profiles, selected with
 `-profile`:
 
-| Profile | HVG benchmark | Spatial niches | Annotation and pathway analysis | Use |
-|---|---|---|---|---|
-| `diagnose` | skipped (`skip_hvg_bench = true`) | skipped (`skip_niche = true`) | at the configured HVG threshold only (`annotation_fractions = 'threshold'`) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
-| `full` | run (`skip_hvg_bench = false`) | run (`skip_niche = false`) | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the configuration of the 21 benchmark runs of the manuscript |
+| Profile | HVG benchmark | Spatial niches | Goal metrics | Annotation and pathway analysis | Use |
+|---|---|---|---|---|---|
+| `diagnose` | skipped (`skip_hvg_bench = true`) | skipped (`skip_niche = true`) | skipped (`skip_goal_metrics = true`) | at the configured HVG threshold only (`annotation_fractions = 'threshold'`) | the lightweight diagnostic configuration, the recommended entry point for a new dataset |
+| `full` | run (`skip_hvg_bench = false`) | run (`skip_niche = false`) | computed by the HVG benchmark | at every fraction of `hvg_fractions` (`annotation_fractions = 'all'`) | the configuration of the 21 benchmark runs of the manuscript |
 
 Both run every layer of `normalizations`, the batch-effect evaluation, the
 transformation analysis, the HVG selection at every fraction of
 `hvg_fractions`, the annotation agreement and the report with its decision
 summary. The per-FOV quality-control signal diagnostic runs under `full` only,
 when the dataset config sets `fovSignals.enabled = true`.
+
+**Switching steps on under `diagnose`.** The spatial niches
+(`skip_niche = false`) and the goal metrics (`skip_goal_metrics = false`, see
+[Goal metrics](#goal-metrics)) can be added to `diagnose` without the HVG
+benchmark, on the command line
+
+```bash
+nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose --skip_niche false --skip_goal_metrics false
+```
+
+or with the same two settings in the `params` block of the dataset config,
+where [`examples/new_dataset.config`](../examples/new_dataset.config) holds
+them as commented lines.
 
 Nextflow tasks of one run, with eleven normalization layers and five HVG
 fractions:
@@ -327,12 +343,16 @@ fractions:
 | Batch-effect evaluation (`batch_effect_evaluation`) | 1 | 1 |
 | Transformation analysis (`transformation_analysis`) | 1 | 1 |
 | HVG benchmark, one task per layer and HVG fraction (`hvg_benchmark`) | 55 | 0 |
+| Goal metrics, one task per layer (`goal_metrics`) | 0 | 0 |
 | Annotation agreement (`annotation_agreement`) | 1 | 1 |
 | Report (`generate_report`) | 1 | 1 |
 | **Total** | **108** | **33** |
 
-The demo, with two HVG fractions and without the pathway step, has 67 tasks
-under `full`.
+Under `diagnose`, `skip_goal_metrics = false` adds the 11 goal metric tasks
+and, without a `referenceAnnotation`, an annotation task and a pathway task
+at 1.0 (46 tasks in all); `skip_niche = false` adds the 12 tasks of the niche
+step (45). The demo, with two HVG fractions and without the pathway step, has
+67 tasks under `full`.
 
 **Without `-profile`** the defaults of the workflow apply: the HVG benchmark
 and the niche step run, the per-FOV signal diagnostic does not, and the
@@ -340,10 +360,11 @@ annotation runs at `hvgThreshold` and, because the benchmark takes it as its
 reference labels, at `1.0`. That is neither configuration.
 
 **Precedence.** A profile is applied when `nextflow.config` is read, before
-the `-c` files, so a dataset config that sets `skip_hvg_bench`, `skip_niche`
-or `annotation_fractions` overrides the profile. The 21 benchmark
-configurations of `sample_configs/` set none of the three, so the profile
-decides; the in-house configuration, `TMA_1404.config`, sets
+the `-c` files, so a dataset config that sets `skip_hvg_bench`, `skip_niche`,
+`skip_goal_metrics` or `annotation_fractions` overrides the profile, and a
+value on the command line (`--skip_niche false`) overrides both. The 21
+benchmark configurations of `sample_configs/` set none of the four, so the
+profile decides; the in-house configuration, `TMA_1404.config`, sets
 `skip_hvg_bench = true` and `skip_niche = true`. `annotation_fractions` takes
 the values `threshold` and `all` for the same reason: the profile cannot read
 the `hvgThreshold` or `hvg_fractions` of a config applied after it, so
@@ -428,6 +449,7 @@ images: compute them once and name the column in `intensityColumns`.
 
 ## Spatial niches
 
+The step runs under `full`, and under `diagnose` with `skip_niche = false`.
 After the HVG selection, each normalization layer is clustered into cellular
 niches with BANKSY on the genes it selects at `hvgThreshold`: the BANKSY
 matrix of each mixing parameter of `niche_lambdas` (the own expression, the
@@ -447,6 +469,34 @@ layer). A generic `cpus`, `memory` or `time` setting of a config does not
 replace them; a `withName: 'niche_identification'` selector in the `process`
 block does. Eleven sample configurations request 8 CPUs per layer this way
 (see [the runs of the manuscript](manuscript.md#the-22-configurations)).
+
+## Goal metrics
+
+The report section "Normalization by analysis goal" reads two metrics per
+normalization layer: the spatial coherence of its Leiden clusters (phase 4a
+of `bin/evaluation/hvg_benchmark.py`: the share of the `hvg_k_neighbors`
+spatial nearest neighbours of a cell that fall in its cluster, averaged over
+the cells) and the marker AUROC (phase 4b: the mean one-versus-rest AUROC of
+the five top marker genes of each reference cell type). The HVG benchmark
+computes them at every HVG fraction. Without the benchmark,
+`skip_goal_metrics = false` computes them alone: the process `goal_metrics`
+runs phase 4 (`hvg_benchmark.py --phases 4`) once per layer at
+`hvgThreshold`, on the subsample, clustering and seeds of the benchmark
+(`hvg_subsample_frac`, `hvg_k_neighbors`, `hvg_resolution`, `hvg_seed`), so
+its values equal those of the benchmark at that fraction. It writes
+`evaluation/goal_metrics/checkpoints/<layer>_<fraction>.csv`, rows of the
+benchmark layout whose columns of phases 2a and 3 are empty. When the
+benchmark runs, the step does not.
+
+The reference labels of the marker AUROC are those of the benchmark
+([Reference annotation](#reference-annotation-for-the-hvg-benchmark)):
+`referenceAnnotation` when it is set, otherwise the annotation of the `none`
+layer at 1.0, which is then added to the annotation fractions (one more
+annotation task and pathway task; `hvg_fractions` must include 1.0).
+
+The tasks take the generic resources of the config, as `hvg_benchmark` does: a
+`withName: 'hvg_benchmark'` selector does not reach them,
+`withName: 'goal_metrics'` (or `'hvg_benchmark|goal_metrics'`) does.
 
 ## Negative controls and the InSituType background
 
@@ -483,13 +533,13 @@ The annotation uses no random numbers: the same inputs give the same labels.
 
 ## Reference annotation for the HVG benchmark
 
-The marker-gene AUROC of the HVG benchmark (phase 4b of
-`bin/evaluation/hvg_benchmark.py`) scores each normalization against a fixed
-set of cell-type labels: by default the InSituType calls for the `none`
+The marker-gene AUROC of the HVG benchmark and of the goal metrics (phase 4b
+of `bin/evaluation/hvg_benchmark.py`) scores each normalization against a
+fixed set of cell-type labels: by default the InSituType calls for the `none`
 normalization at 100% HVG (`annotation/1.0_HVG_none_annotation.csv`), which
 the pipeline produces itself. That file exists only when the annotation runs,
-so `skip_annotation = true` with `skip_hvg_bench = false` requires an explicit
-reference:
+so `skip_annotation = true` with `skip_hvg_bench = false`, or with
+`skip_goal_metrics = false`, requires an explicit reference:
 
 ```groovy
 referenceAnnotation = '/path/to/1.0_HVG_none_annotation.csv'
@@ -559,9 +609,11 @@ bash my_run.sh
 ```
 
 It runs `-profile diagnose` (change it to `-profile full` for the HVG
-benchmark and the spatial niche step), starts each run in its own launch
-directory with its own Nextflow home (`NXF_HOME`), so that the logs and lock
-files of several datasets do not collide, and forwards exit codes. It exports
+benchmark and the spatial niche step, or add `--skip_niche false` or
+`--skip_goal_metrics false` to its `nextflow run` line), starts each run in
+its own launch directory with its own Nextflow home (`NXF_HOME`), so that the
+logs and lock files of several datasets do not collide, and forwards exit
+codes. It exports
 `NXF_WORK`, which sets the work directory only when the configuration does
 not: a `workDir` in the configuration, as in every sample configuration,
 takes precedence.
@@ -574,12 +626,13 @@ recomputing; the check is that the files exist, so after a change of
 parameters the earlier outputs are restored. The pathway analysis, the
 control features, the colour map and the report always run.
 `restore_published = false` reruns every process, but the transformation
-analysis and the HVG benchmark still reuse the checkpoints they keep in the
-output folder (`evaluation/transformation/checkpoints/`,
-`evaluation/hvg_benchmark/checkpoints/`), and the batch-effect evaluation reuses
-its own when the code version matches. To recompute everything, write to a new
-output folder; to recompute one step, delete its folder under the output
-folder.
+analysis, the HVG benchmark and the goal metrics still reuse the checkpoints
+they keep in the output folder (`evaluation/transformation/checkpoints/`,
+`evaluation/hvg_benchmark/checkpoints/`,
+`evaluation/goal_metrics/checkpoints/`), and the batch-effect evaluation
+reuses its own when the code version matches. To recompute everything, write
+to a new output folder; to recompute one step, delete its folder under the
+output folder.
 
 The batch-effect step keeps per-layer checkpoints in
 `evaluation/batch_effect/checkpoints/` (one summary, one intercepts table and

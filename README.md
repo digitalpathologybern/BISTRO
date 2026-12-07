@@ -77,7 +77,7 @@ Two configurations ship as Nextflow profiles:
 
 | Profile | Runs | Tasks | Use |
 |---|---|---|---|
-| `diagnose` | every diagnostic except the HVG benchmark and the spatial niches; cell types on the 75% most variable genes (`hvgThreshold`) | 33 | the first run on a new dataset |
+| `diagnose` | every diagnostic except the HVG benchmark and the spatial niches; cell types on the 75% most variable genes (`hvgThreshold`); the spatial niches and the goal metrics can be switched on ([Run](#3-run)) | 33 | the first run on a new dataset |
 | `full` | adds the HVG benchmark and the spatial niches; cell types at every HVG fraction | 108 | comparing normalizations in depth; the 21 benchmark runs of the manuscript |
 
 Task counts are for 11 normalizations and 5 HVG fractions (the 10, 25, 50, 75
@@ -313,7 +313,12 @@ nextflow run run_BISTRO.nf -c my_dataset.config -profile diagnose
 ```
 
 Start with `diagnose`; run `full` as well to compare the normalizations
-through the HVG benchmark and the spatial niches. Running the same command
+through the HVG benchmark and the spatial niches. Without the benchmark,
+`diagnose` can add the spatial niches (`--skip_niche false`) and the goal
+metrics (`--skip_goal_metrics false`): the spatial coherence and the marker
+AUROC (area under the receiver operating characteristic curve) of each
+normalization, which the report uses to compare the normalizations by
+analysis goal ([Profiles](docs/usage.md#profiles)). Running the same command
 again restores the steps whose outputs are already in the output folder
 instead of recomputing them; after changing a parameter, use a new
 `output_folder_path` or set `restore_published = false`.
