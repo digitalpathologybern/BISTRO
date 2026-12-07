@@ -163,6 +163,22 @@ def test_phase4_alone_resumes_from_its_own_checkpoint(both_modes, run_folder,
     pd.testing.assert_frame_equal(again, alone)
 
 
+def test_phase4_alone_recomputes_a_fraction_left_with_an_error_row(run_folder, monkeypatch,
+                                                                  tmp_path):
+    folder, _, _ = run_folder
+    table = folder / "hvg" / "top_0.5_selected_hvg_per_method.csv"
+    hidden = tmp_path / "hidden.csv"
+    table.rename(hidden)
+    try:
+        first = _benchmark(monkeypatch, run_folder, tmp_path, 0.5, phases="4")
+    finally:
+        hidden.rename(table)
+    assert "error" in first.columns and "spatial_coherence" not in first.columns
+    again = _benchmark(monkeypatch, run_folder, tmp_path, 0.5, phases="4")
+    assert len(again) == 1
+    assert 0.0 < again.loc[0, "spatial_coherence"] <= 1.0
+
+
 def test_the_phases_option_defaults_to_the_full_benchmark():
     parser = hb.build_parser()
     required = ["--zarr", "z", "--nextflow_output", "n", "--technology",

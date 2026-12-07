@@ -347,7 +347,8 @@ same rows.
 ├── pathway/                # share of each MSigDB Hallmark gene set and 3CA (Curated Cancer Cell Atlas) metaprogram retained by the HVGs
 ├── plots/                  # UpSet plots of the HVG selections; pathway plots
 └── evaluation/             # batch_effect/, transformation/, hvg_benchmark/,
-                            # annotation_agreement/, niche/
+                            # annotation_agreement/, niche/; goal_metrics/ when the
+                            # goal metrics run without the HVG benchmark
 ```
 
 What each table holds: [docs/output.md](docs/output.md).
