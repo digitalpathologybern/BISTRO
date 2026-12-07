@@ -1,11 +1,15 @@
 """
-Tests of the decision summary for the spatial niche block (block 7) and for
-the signal table per field of view (FOV) of block 1.
+Tests of the decision summary: the spatial niche block (block 7), block 1 with
+its signal table per field of view (FOV), the wording of blocks 3, 4 and 5,
+and the texts that say why a stage or block was not computed.
 
 Everything runs in process on small synthetic tables, without network access:
 
     python -m pytest tests/test_report_blocks.py
 """
+import json
+import re
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -211,3 +215,142 @@ def test_pathway_neutrality_leaves_out_gene_sets_retained_equally_by_every_metho
     share = metrics[metrics['metric'] == 'pathway_neutrality'].set_index('layer')['value']
     assert share['m6'] == pytest.approx(0.5)
     assert (share.drop('m6') == 0).all()
+
+
+def test_block1_gives_the_direction_of_the_change_along_the_fov_order(tmp_path):
+    _batch_folder(tmp_path)
+    summary = gr.build_decision_summary(str(tmp_path), reference_path='missing.csv',
+                                        dataset_name='synthetic')
+    finding = summary['blocks'][0]['finding']
+    # slope -0.02 and bias shift 35%: a fall of 100 x 35 / 135 = 26%
+    assert 'lowers library size by <b>26%</b>' in finding
+    assert 'bias shift 35%' in finding
+    assert gr._signed_shift_pct(35.0, 0.02) == pytest.approx(35.0)
+    assert gr._signed_shift_pct(35.0, -0.02) == pytest.approx(-100 * 35 / 135)
+    assert np.isnan(gr._signed_shift_pct(np.nan, -0.02))
+
+
+def _benchmark_folder(root, above=True, auroc=True):
+    """HVG benchmark checkpoints at the fractions 0.5 and 1.0, three random
+    gene sets per layer; with above=False only the first layer beats them."""
+    folder = root / 'hvg_benchmark' / 'checkpoints'
+    folder.mkdir(parents=True)
+    for k, layer in enumerate(LAYERS):
+        rows = []
+        for frac in (0.5, 1.0):
+            row = {'dataset': 'synthetic', 'technology': 'CosMx', 'layer': layer,
+                   'normalization': layer, 'transformation': 'log',
+                   'hvg_fraction': frac, 'n_clusters': 5,
+                   'clustering_stability_median_ari': 0.8,
+                   'spatial_coherence': 0.40 + 0.05 * k + 0.01 * frac}
+            if auroc:
+                row['marker_auroc_mean'] = 0.80 + 0.02 * k
+            if frac < 1.0:
+                rand = [0.50, 0.55, 0.60]
+                row.update(hvg_stability=0.9 if above or k == 0 else 0.52,
+                           random_stability_mean=float(np.mean(rand)),
+                           random_stability_values=json.dumps(rand))
+            rows.append(row)
+        pd.DataFrame(rows).to_csv(folder / f'{layer}_checkpoint.csv', index=False)
+
+
+def _summary(root, **kwargs):
+    return gr.build_decision_summary(str(root), reference_path='missing.csv',
+                                     dataset_name='synthetic', **kwargs)
+
+
+def test_block5_compares_the_hvg_set_with_every_random_draw(tmp_path):
+    _benchmark_folder(tmp_path)
+    block = _summary(tmp_path)['blocks'][4]
+    assert block['finding'].startswith(
+        'HVG sets give more stable clusters than all 3 random gene sets of the same '
+        'size in most layers at the only fraction tested, 50% (layers more stable '
+        'than all 3 random gene sets: 50%: 3 of 3).')
+    assert ('Gain in cluster stability (ARI) over the mean of the random sets: '
+            '50%: median gain 0.35.') in block['finding']
+
+
+def test_block5_says_when_most_layers_do_not_beat_the_random_sets(tmp_path):
+    _benchmark_folder(tmp_path, above=False)
+    block = _summary(tmp_path)['blocks'][4]
+    assert block['finding'].startswith(
+        'In most layers, the HVG set does not give more stable clusters than all 3 '
+        'random gene sets of the same size at any fraction tested')
+    assert 'Layers more stable than the mean of the random sets: 50%: 1 of 3.' in block['details']
+
+
+def test_block4_names_the_fractions_and_the_source_of_its_values(tmp_path):
+    _benchmark_folder(tmp_path)
+    block = _summary(tmp_path)['blocks'][3]
+    assert ('spatial coherence and marker AUROC the median over the HVG fractions '
+            '50% and 100%, from the HVG benchmark') in block['details']
+    # no pathway tables: the third goal is listed as not computed
+    assert [m[0] for m in block['missing']] == ['Exploratory baseline']
+    assert block['status'].startswith('computed in part: Exploratory baseline not computed')
+
+
+def test_block4_lists_each_goal_without_values_with_its_reason(tmp_path):
+    _benchmark_folder(tmp_path, auroc=False)
+    block = _summary(tmp_path)['blocks'][3]
+    missing = {label: reason for label, _, reason in block['missing']}
+    assert missing['Cell typing and marker discovery'] == gr.GOAL_METRIC_MISSING['marker_auroc']
+    html = gr._missing_goals_html(block['missing'])
+    assert html.count('<b>Not computed:</b>') == 2
+    assert ('Cell typing and marker discovery (marker AUROC): no marker AUROC in the '
+            'checkpoints (it needs reference cell-type labels on at least 50 cells') in html
+
+
+def test_block3_ranks_the_transformations_on_the_comparable_combinations(tmp_path):
+    folder = tmp_path / 'transformation'
+    folder.mkdir()
+    cv = {'none': {'log(x+1)': 0.30, 'log(x+0.1)': 0.05, 'sqrt': 0.40, 'raw': 0.90,
+                   'pearson_residuals': 0.20},
+          'cpm': {'log(x+1)': 0.32, 'log(x+0.1)': 0.06, 'sqrt': 0.42, 'raw': 0.94},
+          'spanorm-pearson': {'log(x+1)': 0.01, 'sqrt': 0.01, 'raw': 0.01}}
+    pd.DataFrame([{'normalization': n, 'transformation': t, 'binned_cv': v}
+                  for n, values in cv.items() for t, v in values.items()]).to_csv(
+                      folder / 'synthetic_transformation_summary.csv', index=False)
+    block = _summary(tmp_path)['blocks'][2]
+    assert block['finding'] == (
+        'Binned CV of each transformation over the combinations whose CV uses most of '
+        'the genes (lower: the variance depends less on the mean): Pearson residuals '
+        '0.20 (on raw counts only); log family 0.31 (median over 2 normalizations); '
+        'square root 0.41 (median over 2 normalizations); no transformation 0.92 '
+        '(median over 2 normalizations).')
+
+
+def test_niche_caution_names_a_layer_only_when_it_is_above_every_other_layer():
+    nmi = pd.Series({'none': 0.1, 'cpm': 0.2, 'spanorm.pearson': 0.3})
+    out = gr._niche_fov_caution(nmi, (0.8, 0.8), ['spanorm.pearson', 'cpm'], 'ranks first')
+    assert len(out) == 1 and out[0].startswith('spanorm.pearson ranks first')
+    assert gr._niche_fov_caution(nmi, (0.8, 0.8), ['cpm'], 'ranks first') == []
+    tied = pd.Series({'none': 0.3, 'cpm': 0.3})
+    assert gr._niche_fov_caution(tied, (0.8, 0.8), ['cpm'], 'ranks first') == []
+    assert 'rank 3 of 3 from the lowest' in gr._niche_fov_check(nmi, 'spanorm.pearson')
+
+
+def test_reasons_are_written_for_the_reader():
+    assert gr._reason_text('skipped by configuration (skip_niche = true)') == \
+        'switched off in the configuration (<code>skip_niche = true</code>)'
+    assert gr._reason_text(gr.MISSING_INPUT['niche']).startswith(
+        'no output of this stage was found; <span class="detail">no niche/')
+    assert gr._reason_text('failed: ValueError: x < 0').startswith(
+        'the report could not compute it <span class="detail">ValueError: x &lt; 0')
+    caveat = 'skipped by configuration (skip_annotation = true)' + gr.CAVEAT_HOLDS
+    assert gr._reason_text(caveat) == \
+        'switched off in the configuration (<code>skip_annotation = true</code>)'
+    both = ('Spatial domains and neighborhoods: no spatial coherence; '
+            'Exploratory baseline: skipped by configuration (skip_pathway = true)')
+    assert gr._reason_text(both) == (
+        'Spatial domains and neighborhoods: no spatial coherence; Exploratory '
+        'baseline: switched off in the configuration (<code>skip_pathway = true</code>)')
+
+
+def test_model_table_lists_the_layers_in_the_normalization_order():
+    summary = pd.DataFrame([
+        {'layer': layer, 'response_class': 'library_size', 'response': 'log1p_rowsum',
+         'model_structure': 'fov', 'fixed_effect_column': 'tissue_annotations',
+         'vc_column': ''}
+        for layer in ['spanorm-logpac', 'cpm', 'none']])
+    html = gr.model_table_html(summary)
+    assert re.findall(r'<tr><td>([^<]*)</td>', html) == ['none, cpm, spanorm.logpac']

@@ -104,7 +104,7 @@
       "resolution": 0.8
     },
     "text": "BANKSY niches per normalization at the configured HVG threshold with one grid of settings. Reported: the number of niches, the spatial continuity (CHAOS, lower is more continuous, compared within this dataset), the pairwise ARI between normalizations (similarity, not correctness) and, where region annotations were supplied, the enrichment of the niches within them (summarized per normalization by the NMI with the region labels and by the mean over regions of the largest enrichment) and the region-conditioned NMI between niche and FOV.",
-    "action": "No action band: choose the layer by the intended analysis and, where region annotations exist, by the enrichment of the niches within them.",
+    "action": "Supplementary Table 1 sets no band for the niches: choose the layer by the intended analysis and, where region annotations exist, by the enrichment of the niches within them.",
     "rows": {
       "niche_chaos": "Spatial continuity of the niches (CHAOS, unit-free, lower is more continuous); compared within this dataset only. No action band.",
       "niche_mean_ari_vs_others": "Mean ARI of the niche partition against those of the other normalizations (similarity, not correctness). No action band.",

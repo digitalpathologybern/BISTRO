@@ -630,9 +630,12 @@ analysis, the HVG benchmark and the goal metrics still reuse the checkpoints
 they keep in the output folder (`evaluation/transformation/checkpoints/`,
 `evaluation/hvg_benchmark/checkpoints/`,
 `evaluation/goal_metrics/checkpoints/`), and the batch-effect evaluation
-reuses its own when the code version matches. To recompute everything, write
-to a new output folder; to recompute one step, delete its folder under the
-output folder.
+reuses its own when the code version matches. A checkpoint of the HVG
+benchmark or of the goal metrics is restored or reused only when it holds a
+result of the spatial coherence and marker AUROC phase (an `n_clusters`
+column and no `error` column); a fraction left with an error row is
+recomputed. To recompute everything, write to a new output folder; to
+recompute one step, delete its folder under the output folder.
 
 The batch-effect step keeps per-layer checkpoints in
 `evaluation/batch_effect/checkpoints/` (one summary, one intercepts table and

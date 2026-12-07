@@ -84,7 +84,8 @@ as not computed, with the reason, and no file of that stage is read, even
 when an earlier configuration left some in the run folder.
 `stages_computed.json` records the configuration the workflow resolved (skip
 flags, normalization layers, HVG and annotation fractions) and the status of
-every stage, report section and decision block.
+every stage, of every report section except the glossary (`report_sections`,
+keyed by the section title) and of every decision block.
 
 ## The decision summary
 
@@ -93,16 +94,19 @@ output of the decision layer: the recommendation bands of Supplementary Table 1
 of the manuscript applied to the diagnostics of this dataset, each positioned
 against the same quantity on the benchmark slides. The summary starts with a
 table of the run settings and of the stages, computed or not, and gives one
-short finding per block, with its recommendation in a blue box and its
-cautions in a yellow box. It has seven blocks: FOV drift, with its band and
+short finding per block, with its recommendation in a blue box and each
+caution in a yellow box, which the section of the block repeats next to its
+figures. Input checks that fail also appear, in a yellow box, at the top of
+the summary. It has seven blocks: FOV drift, with its band and
 recommended action; residual FOV effect by normalization; variance
 stabilization; normalization by analytical goal; HVG threshold; a caveat on
 annotation agreement; and the spatial niches, ranked per normalization by each
 niche diagnostic at one setting of the grid, without an action band. The
 figures and details of each block are in the section of its topic, after the
 dataset overview (a table of the dataset, platform, numbers of cells and FOVs,
-tissue categories and the reference profile of the cell-type annotation, then
-the spatial overview and the pipeline diagnostics): FOV batch effect (blocks 1
+with how many of them the FOV model keeps, tissue categories and the reference
+profile of the cell-type annotation, then the spatial overview and the
+pipeline diagnostics): FOV batch effect (blocks 1
 and 2, with the mixed-effects model fitted to each layer written as a formula,
 the mean library size per FOV and the drift along the FOV order), variance
 stabilization (block 3), HVG selection (block 5), normalization by analysis

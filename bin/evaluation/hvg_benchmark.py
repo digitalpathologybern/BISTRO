@@ -782,8 +782,17 @@ def run_single_layer(
     completed_fracs: set[float] = set()
     results: list[dict] = []
     if existing_df is not None and len(existing_df) > 0:
-        # Fractions whose Phase 3 does not carry the protocol stamp are redone.
-        # A Phase 4 run has no Phase 3, so its rows are not checked for it.
+        # Fractions without a Phase 4 result (an error row, or no n_clusters)
+        # are redone. In a full run, so are the fractions whose Phase 3 does
+        # not carry the protocol stamp; a Phase 4 run has no Phase 3.
+        error = existing_df.get("error", pd.Series(np.nan, index=existing_df.index))
+        clusters = existing_df.get("n_clusters",
+                                   pd.Series(np.nan, index=existing_df.index))
+        missing = error.notna() | clusters.isna()
+        if missing.any():
+            log(f"  No Phase 4 result for fractions "
+                f"{sorted(existing_df.loc[missing, 'hvg_fraction'])}; recomputing them")
+            existing_df = existing_df[~missing]
         if not phase4_only:
             protocol = existing_df.get("phase3_protocol",
                                        pd.Series(np.nan, index=existing_df.index))
@@ -793,16 +802,6 @@ def run_single_layer(
                     f"for fractions {sorted(existing_df.loc[stale, 'hvg_fraction'])}; "
                     f"recomputing them")
                 existing_df = existing_df[~stale]
-        else:
-            # Fractions without a Phase 4 result (an error row) are redone.
-            error = existing_df.get("error", pd.Series(np.nan, index=existing_df.index))
-            clusters = existing_df.get("n_clusters",
-                                       pd.Series(np.nan, index=existing_df.index))
-            missing = error.notna() | clusters.isna()
-            if missing.any():
-                log(f"  No Phase 4 result for fractions "
-                    f"{sorted(existing_df.loc[missing, 'hvg_fraction'])}; recomputing them")
-                existing_df = existing_df[~missing]
         results = existing_df.to_dict("records")
         completed_fracs = set(existing_df["hvg_fraction"].unique())
         log(f"  Resuming: fractions already done = {completed_fracs}")

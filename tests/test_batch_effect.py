@@ -753,7 +753,8 @@ def test_cell_overview_carries_the_ids_of_the_annotation_and_niche_tables(
     # the report's readers take the columns by name
     import generate_report as gr
     assert gr.plot_cell_overview(ov) is not None
-    assert 'Cells plotted' in gr.build_diagnostics_table(ov)
+    table, _ = gr.build_diagnostics_table(ov)
+    assert 'Cells plotted' in table
 
 
 def test_code_version_is_the_git_hash_or_the_module_constant():

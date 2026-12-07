@@ -1,12 +1,14 @@
 """
 Tests of the HTML report page: the size of the field-of-view (FOV) tiles, the
-readers of the cell-type and niche labels, the spatial coherence and marker
-AUROC computed without the HVG benchmark, and the assembled page.
+labels and colours of the maps, the readers of the cell-type and niche labels,
+the spatial coherence and marker AUROC computed without the HVG benchmark, and
+the assembled page with its stages file (stages_computed.json).
 
 Everything runs in process on small synthetic folders, without network access:
 
     python -m pytest tests/test_report_page.py
 """
+import json
 import re
 
 import numpy as np
@@ -55,6 +57,44 @@ def test_tile_size_of_identical_centres_is_finite():
     assert np.isfinite(dx) and np.isfinite(dy) and dx > 0 and dy > 0
 
 
+def _overlapping(x, y, w, h):
+    """Pairs of tiles that cover part of each other."""
+    return [(i, j) for i in range(len(x)) for j in range(i + 1, len(x))
+            if abs(x[i] - x[j]) < (w[i] + w[j]) / 2 - 1e-9
+            and abs(y[i] - y[j]) < (h[i] + h[j]) / 2 - 1e-9]
+
+
+def test_tile_size_of_a_single_row_or_column_is_its_spacing_on_both_axes():
+    x, y = _grid(7, 1, 300.0, 1.0)
+    assert gr.fov_tile_size(x, y) == pytest.approx((300.0, 300.0))
+    x, y = _grid(1, 6, 1.0, 250.0)
+    assert gr.fov_tile_size(x, y) == pytest.approx((250.0, 250.0))
+
+
+def test_tile_size_without_rows_or_columns_is_the_larger_axis_difference():
+    x, y = [0.0, 300.0], [0.0, 400.0]
+    dx, dy = gr.fov_tile_size(x, y)
+    assert dx == pytest.approx(400.0) and dy == pytest.approx(400.0)
+    w, h = gr.fov_tile_sizes(x, y, dx, dy)
+    assert not _overlapping(x, y, w, h)
+
+
+def test_tiles_on_a_grid_keep_the_common_size():
+    x, y = _grid(6, 4, 500.0, 400.0)
+    w, h = gr.fov_tile_sizes(x, y, 500.0, 400.0)
+    assert np.allclose(w, 500.0) and np.allclose(h, 400.0)
+
+
+def test_tiles_of_close_centres_narrow_until_they_no_longer_overlap():
+    x, y = _grid(4, 3, 500.0, 500.0)
+    # a FOV halfway between the second and third FOV of the second row
+    x, y = np.append(x, x[5] + 250.0), np.append(y, y[5])
+    w, h = gr.fov_tile_sizes(x, y, 500.0, 500.0)
+    assert not _overlapping(x, y, w, h)
+    assert np.allclose(w[[5, 6, 12]], 250.0)
+    assert np.allclose(np.delete(w, [5, 6, 12]), 500.0) and np.allclose(h, 500.0)
+
+
 def test_fov_map_is_drawn_with_missing_centres():
     x, y = _grid(4, 3, 500.0, 500.0)
     fov = pd.DataFrame({'fov': np.arange(len(x)), 'fov_center_x_um': x,
@@ -63,6 +103,23 @@ def test_fov_map_is_drawn_with_missing_centres():
     fig = gr.plot_fov_heatmap(fov)
     assert fig is not None
     gr.plt.close(fig)
+
+
+# ---- labels and colours of the maps ---------------------------------------
+
+def test_reference_prefix_is_dropped_only_when_every_label_carries_it():
+    prefix = gr.REFERENCE_PREFIX
+    assert gr._shared_prefix(['Reference_T', 'Reference_B', 'undefined']) == prefix
+    assert gr._shared_prefix(['Reference_T', 'B cell']) == ''
+    assert gr._shared_prefix(['Reference_', 'Reference_T']) == ''
+    assert gr._shared_prefix(['T_cell', 'T_reg']) == ''
+    assert gr._short_label('Reference_T', prefix) == 'T'
+
+
+def test_category_colours_differ_and_leave_grey_to_unlabelled_cells():
+    colours = gr._category_colors([f'type{i}' for i in range(40)])
+    assert len(set(colours.values())) == 40
+    assert not {'#7f7f7f', '#c7c7c7'} & set(colours.values())
 
 
 # ---- a synthetic run folder ---------------------------------------------
@@ -252,3 +309,95 @@ def test_page_without_cell_typing_says_so(tmp_path):
     text = out.read_text()
     assert '<h3>Cell-type maps</h3>' not in text
     assert 'Not computed' in text
+
+
+def _page(tmp_path, config=CONFIG, goal_metrics=True, edit=None):
+    """The report of a synthetic run folder and its stages file; edit(results)
+    changes the folder before the report is written."""
+    results = _run_folder(tmp_path, goal_metrics=goal_metrics)
+    if edit is not None:
+        edit(results)
+    out = tmp_path / 'report' / 'report.html'
+    gr.generate_html_report(str(results), 'synthetic', str(out),
+                            reference_path=str(tmp_path / 'missing.csv'),
+                            config=config)
+    stages = json.loads((out.parent / 'stages_computed.json').read_text())
+    return out.read_text(), stages
+
+
+def test_stages_file_gives_the_status_of_every_section_but_the_glossary(tmp_path):
+    _, stages = _page(tmp_path)
+    status = stages['report_sections']
+    assert list(status) == [title for anchor, title in gr.REPORT_SECTIONS
+                            if anchor != 'glossary']
+    assert status['Decision summary'] == 'computed'
+    assert status['Dataset overview'] == 'computed'
+    assert status['FOV batch effect'] == 'computed'
+    assert status['Cell typing'].startswith(
+        'computed in part: agreement between normalizations not computed')
+    assert status['Normalization by analysis goal'].startswith('computed in part')
+    assert status['Spatial niches'] == stages['decision_summary'][gr.BLOCK_NAMES[6]]
+
+
+SKIP_FLAGS = ['skip_hvg_bench', 'skip_annotation', 'skip_pathway',
+              'skip_batch_effect', 'skip_niche', 'skip_goal_metrics']
+
+
+@pytest.mark.parametrize('flag', SKIP_FLAGS)
+def test_links_resolve_and_switched_off_stages_say_so(tmp_path, flag):
+    text, _ = _page(tmp_path, dict(CONFIG, **{flag: True}))
+    targets = set(re.findall(r'href="#([^"]+)"', text))
+    assert targets <= set(re.findall(r'id="([^"]+)"', text))
+    assert 'skipped by configuration (' not in text
+    for _, label, stage_flag in gr.STAGES:
+        if stage_flag == flag:
+            row = re.search(r'<tr><td>' + re.escape(label) + r'</td><td>(.*?)</td>',
+                            text).group(1)
+            assert 'switched off in the configuration' in row
+            assert 'no output' not in row
+
+
+def test_goal_metrics_of_a_benchmark_that_left_no_output_are_not_called_switched_off(tmp_path):
+    text, stages = _page(tmp_path, dict(CONFIG, skip_hvg_bench=False,
+                                        skip_goal_metrics=True))
+    assert stages['stages']['goal_metrics']['reason'].startswith(
+        'part of the HVG benchmark, which left no output')
+    assert 'skip_goal_metrics = true' not in text
+    assert 'spatial coherence and marker AUROC (not computed in this run)' in text
+
+
+def test_page_says_where_spatial_coherence_and_marker_auroc_come_from(page):
+    assert ('spatial coherence and marker AUROC from the goal-metrics step at the '
+            'HVG threshold 75%') in page
+    assert 'at the HVG fraction 75%, from the goal-metrics step' in page
+
+
+def test_overview_counts_the_cells_and_fovs_left_out_of_the_model(tmp_path):
+    def edit(results):
+        path = results / 'batch_effect' / 'synthetic_batch_effect_summary.csv'
+        table = pd.read_csv(path)
+        table['technology'] = 'CosMx <v2>'
+        table['n_cells_dropped_missing_labels'] = 30
+        table['n_cells_nonfinite_response'] = 0
+        table['n_fovs_dropped'] = 1
+        table.to_csv(path, index=False)
+    text, _ = _page(tmp_path, edit=edit)
+    assert (f'<th scope="row">Cells</th><td>{N_CELLS + 30:,} ({N_CELLS:,} in the FOV '
+            f'model: the cells with a tissue label and a FOV)</td>') in text
+    assert '<th scope="row">Fields of view (FOVs)</th><td>7 (6 in the FOV model)</td>' in text
+    assert 'CosMx &lt;v2&gt;' in text and 'CosMx <v2>' not in text
+
+
+def test_failed_input_checks_are_explained_in_the_overview_and_the_summary(page):
+    summary = page[page.index('id="summary"'):page.index('id="overview"')]
+    overview = page[page.index('id="overview"'):page.index('id="fov"')]
+    sentence = 'The tissue labels are'
+    assert sentence in summary and sentence in overview
+    assert 'Details: <a href="#overview">' in summary
+    assert 'Details:' not in overview
+    assert 'enter the FOV model as its fixed effect' in summary
+
+
+def test_maps_say_how_many_cells_they_show(page):
+    assert f'All {N_CELLS:,} cells; grey: cells without a label in that layer.' in page
+    assert (f'All {N_CELLS:,} cells. Each layer numbers its niches on its own') in page

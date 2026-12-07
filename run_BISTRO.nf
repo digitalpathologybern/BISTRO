@@ -899,9 +899,13 @@ process hvg_benchmark {
     mkdir -p $outputDir/checkpoints
     PUB="${params.output_folder_path}/$outputDir"
     FRAC=\$(printf "%.2f" ${hvgFraction})
-    if [ "${params.restore_published}" = "true" ] && \
-       ls "\$PUB"/checkpoints/${layerName}_\${FRAC}.csv 1>/dev/null 2>&1; then
-        ln -s "\$PUB"/checkpoints/${layerName}_\${FRAC}.csv $outputDir/checkpoints/
+    # A published checkpoint is restored only when it holds a Phase 4 result:
+    # an n_clusters column and no error column.
+    CKPT="\$PUB"/checkpoints/${layerName}_\${FRAC}.csv
+    HDR=",\$(head -1 "\$CKPT" 2>/dev/null | tr -d '\\r' || true),"
+    if [ "${params.restore_published}" = "true" ] && [ -s "\$CKPT" ] && \
+       [[ "\$HDR" == *,n_clusters,* ]] && [[ "\$HDR" != *,error,* ]]; then
+        ln -s "\$CKPT" $outputDir/checkpoints/
         echo "Restored ${layerName}_\${FRAC} from published output"
     else
         export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}
@@ -964,9 +968,13 @@ process goal_metrics {
     mkdir -p $outputDir/checkpoints
     PUB="${params.output_folder_path}/$outputDir"
     FRAC=\$(printf "%.2f" ${hvgFraction})
-    if [ "${params.restore_published}" = "true" ] && \
-       ls "\$PUB"/checkpoints/${layerName}_\${FRAC}.csv 1>/dev/null 2>&1; then
-        ln -s "\$PUB"/checkpoints/${layerName}_\${FRAC}.csv $outputDir/checkpoints/
+    # A published checkpoint is restored only when it holds a Phase 4 result:
+    # an n_clusters column and no error column.
+    CKPT="\$PUB"/checkpoints/${layerName}_\${FRAC}.csv
+    HDR=",\$(head -1 "\$CKPT" 2>/dev/null | tr -d '\\r' || true),"
+    if [ "${params.restore_published}" = "true" ] && [ -s "\$CKPT" ] && \
+       [[ "\$HDR" == *,n_clusters,* ]] && [[ "\$HDR" != *,error,* ]]; then
+        ln -s "\$CKPT" $outputDir/checkpoints/
         echo "Restored ${layerName}_\${FRAC} from published output"
     else
         export PYTHONPATH=${projectDir}/utils:\${PYTHONPATH:-}

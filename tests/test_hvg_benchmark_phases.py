@@ -1,14 +1,18 @@
 """Tests of the phase selection of bin/evaluation/hvg_benchmark.py: Phase 4
 alone (--phases 4, the goal metrics of the pipeline) against the full
-benchmark (the default).
+benchmark (the default); the resume from a checkpoint with an error row; and
+the rule of run_BISTRO.nf that restores a published checkpoint.
 
 In process, on synthetic data, without network access. HVG stands for highly
 variable gene, AUROC for the area under the receiver operating characteristic
 curve. The bootstrap pool of Phase 2a runs on threads here, so that no
 process is spawned.
 """
+import re
+import subprocess
 import types
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -177,6 +181,65 @@ def test_phase4_alone_recomputes_a_fraction_left_with_an_error_row(run_folder, m
     again = _benchmark(monkeypatch, run_folder, tmp_path, 0.5, phases="4")
     assert len(again) == 1
     assert 0.0 < again.loc[0, "spatial_coherence"] <= 1.0
+
+
+def test_the_full_benchmark_recomputes_a_fraction_left_with_an_error_row(run_folder,
+                                                                      monkeypatch,
+                                                                      tmp_path):
+    folder, _, _ = run_folder
+    table = folder / "hvg" / "top_1.0_selected_hvg_per_method.csv"
+    hidden = tmp_path / "hidden.csv"
+    table.rename(hidden)
+    try:
+        first = _benchmark(monkeypatch, run_folder, tmp_path, 1.0)
+    finally:
+        hidden.rename(table)
+    assert "error" in first.columns and "n_clusters" not in first.columns
+    again = _benchmark(monkeypatch, run_folder, tmp_path, 1.0)
+    assert list(again.columns) == COLUMNS[1.0]
+    assert again.loc[0, "n_clusters"] > 0
+
+
+NEXTFLOW = Path(__file__).resolve().parents[1] / "run_BISTRO.nf"
+GROOVY_ESCAPES = {"\\": "\\", "$": "$", "\n": ""}
+
+
+def _restore_condition(process):
+    """The bash lines of a process of run_BISTRO.nf that decide whether a
+    published checkpoint is restored, as the process runs them."""
+    text = NEXTFLOW.read_text()
+    body = text[text.index(f"process {process} {{"):]
+    start = body.index("    CKPT=")
+    lines = body[start:body.index("then", start) + len("then")]
+    return re.sub(r"\\(\\|\$|\n)", lambda m: GROOVY_ESCAPES[m.group(1)], lines)
+
+
+@pytest.mark.parametrize("process", ["hvg_benchmark", "goal_metrics"])
+def test_only_checkpoints_with_a_phase4_result_are_restored(tmp_path, process):
+    condition = _restore_condition(process)
+    headers = {
+        "good": "dataset,layer,hvg_fraction,n_clusters,spatial_coherence\n",
+        "good_crlf": "dataset,layer,hvg_fraction,n_clusters\r\n",
+        "error_row": "dataset,layer,hvg_fraction,error\n",
+        "no_clusters": "dataset,layer,hvg_fraction,spatial_coherence\n",
+        "empty": "",
+        "absent": None,
+    }
+    restored = {}
+    for case, header in headers.items():
+        published = tmp_path / case
+        (published / "checkpoints").mkdir(parents=True)
+        if header is not None:
+            (published / "checkpoints" / f"{LAYER}_0.75.csv").write_text(header)
+        for flag in ("true", "false"):
+            script = (condition.replace("${params.restore_published}", flag)
+                      .replace("${layerName}", LAYER)
+                      + "\n    echo restore\nelse\n    echo compute\nfi\n")
+            out = subprocess.run(["bash", "-ue", "-c", f'PUB="{published}"; FRAC=0.75\n'
+                                  + script], capture_output=True, text=True, check=True)
+            restored[case, flag] = out.stdout.strip() == "restore"
+    assert {case for (case, flag), r in restored.items() if r} == {"good", "good_crlf"}
+    assert not any(r for (case, flag), r in restored.items() if flag == "false")
 
 
 def test_the_phases_option_defaults_to_the_full_benchmark():
