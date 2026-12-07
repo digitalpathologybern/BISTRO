@@ -227,7 +227,7 @@ def build_diagnostics_table(df, polygons=None):
     if 'fov' in df.columns and df['fov'].notna().any():
         nf = df['fov'].nunique()
         per = df.groupby('fov').size()
-        rows.append(("Fields of view", f"{nf:,}", _diag_flag(nf > 0)))
+        rows.append(("Fields of view in the plotted cells", f"{nf:,}", _diag_flag(nf > 0)))
         rows.append(("Cells per FOV (plotted subsample)",
                      f"min {per.min():,}, median {int(per.median()):,}, max {per.max():,}",
                      _diag_flag(per.min() > 0)))
@@ -264,7 +264,7 @@ def build_diagnostics_table(df, polygons=None):
         f"<td style='padding:4px 12px'>{f}</td></tr>"
         for k, v, f in rows)
     return (
-        "<table style='border-collapse:collapse;font-size:13px;margin:8px 0'>"
+        "<table class='plain'>"
         "<tr><th style='text-align:left;padding:4px 12px'>Check</th>"
         "<th style='text-align:left;padding:4px 12px'>Value</th>"
         "<th style='text-align:left;padding:4px 12px'>Status</th></tr>"
@@ -414,14 +414,18 @@ def fov_tile_size(x, y):
     """
     from scipy.spatial import cKDTree
     pts = np.column_stack([np.asarray(x, float), np.asarray(y, float)])
+    pts = pts[np.isfinite(pts).all(axis=1)]
     if len(pts) < 2:
         return 1.0, 1.0
     # the nine nearest centres hold the row and column neighbours of a grid
     k = min(9, len(pts))
     dist, idx = cKDTree(pts).query(pts, k=k)
-    scale = float(np.median(dist[:, 1]))
+    positive = dist[:, 1:][dist[:, 1:] > 0]
+    scale = float(np.median(positive)) if positive.size else np.nan
     if not np.isfinite(scale) or scale <= 0:
-        return 1.0, 1.0
+        span = float(np.ptp(pts, axis=0).max())
+        side = span / max(np.sqrt(len(pts)), 1.0) if span > 0 else 1.0
+        return side, side
     diff = pts[idx[:, 1:]] - pts[:, None, :]
     sizes = []
     for along, across in ((0, 1), (1, 0)):
@@ -448,6 +452,10 @@ def plot_fov_heatmap(fov_df):
     if 'fov_center_x_um' not in fov_df.columns or 'fov_center_y_um' not in fov_df.columns:
         return None
 
+    fov_df = fov_df[np.isfinite(fov_df['fov_center_x_um'].astype(float))
+                    & np.isfinite(fov_df['fov_center_y_um'].astype(float))]
+    if fov_df.empty:
+        return None
     x = fov_df['fov_center_x_um'].to_numpy(float)
     y = fov_df['fov_center_y_um'].to_numpy(float)
     dx, dy = fov_tile_size(x, y)
@@ -468,13 +476,14 @@ def plot_fov_heatmap(fov_df):
     ax.set_aspect('equal')
     ax.axis('off')
 
-    # FOV numbers, when a tile is wide enough on the page for three digits
+    # FOV numbers, when a tile is wide enough for three digits that stay
+    # readable once the page scales the figure to its column (about 0.7)
     fig.canvas.draw()
     bbox = ax.get_window_extent()
     points_per_um = min(bbox.width / (2 * dx + x.max() - x.min()),
                         bbox.height / (2 * dy + y.max() - y.min())) * 72 / fig.dpi
-    fontsize = min(7.0, 0.28 * min(dx, dy) * points_per_um)
-    if 'fov' in fov_df.columns and fontsize >= 4.0:
+    fontsize = min(9.0, 0.28 * min(dx, dy) * points_per_um)
+    if 'fov' in fov_df.columns and fontsize >= 5.5:
         for xi, yi, fov, value in zip(x, y, fov_df['fov'], fov_df['mean_ls']):
             r, g, b, _ = cmap(norm(value))
             ink = 'black' if 0.299 * r + 0.587 * g + 0.114 * b > 0.55 else 'white'
@@ -493,8 +502,9 @@ def plot_tissue_barplot(tissue_df):
     if tissue_df is None or tissue_df.empty:
         return None
 
-    df = tissue_df.sort_values('mean_ls', ascending=False)
-    df['tissue_region'] = df['tissue_region'].astype(str)
+    df = tissue_df.sort_values('mean_ls', ascending=False).copy()
+    df['tissue_region'] = df['tissue_region'].astype(str).replace(
+        {'nan': 'unannotated', 'None': 'unannotated', '': 'unannotated'})
     fig, ax = plt.subplots(figsize=(max(4, len(df) * 0.8), 5))
     bars = ax.bar(df['tissue_region'], df['mean_ls'],
                   color='#4C72B0', edgecolor='black', linewidth=0.5)
@@ -510,6 +520,283 @@ def plot_tissue_barplot(tissue_df):
         label.set_ha('right')
     plt.tight_layout()
     return fig
+
+
+# ----------------------------------------------------------------------------
+# Maps of cell types and niches
+# ----------------------------------------------------------------------------
+# Cell positions come from the cell overview of the batch-effect stage when it
+# carries the cell identifiers (column cell_ID), otherwise from the metadata
+# table of the normalization step (norm/*_metadata.csv, first column the cell
+# identifier, positions in x_global_um and y_global_um). The labels of the
+# annotation and of the niche step are joined on the identifier.
+
+MAP_MAX_CELLS = 40000
+
+
+def load_cell_positions(results_dir, cell_overview=None, max_cells=MAP_MAX_CELLS,
+                        seed=0):
+    """Cell positions indexed by cell identifier, at most max_cells cells
+    drawn at random with a fixed seed; None when no source holds both."""
+    pos = None
+    if cell_overview is not None and 'cell_ID' in cell_overview.columns:
+        pos = cell_overview.set_index(cell_overview['cell_ID'].astype(str))[['x', 'y']]
+    else:
+        parent = os.path.dirname(os.path.abspath(results_dir.rstrip(os.sep)))
+        tables = (sorted(glob(os.path.join(parent, 'norm', '*filtered_filtered_metadata.csv')))
+                  or sorted(glob(os.path.join(parent, 'norm', '*_metadata.csv'))))
+        for path in tables:
+            try:
+                head = pd.read_csv(path, nrows=0)
+            except Exception:
+                continue
+            if not {'x_global_um', 'y_global_um'}.issubset(head.columns):
+                continue
+            cols = [head.columns[0], 'x_global_um', 'y_global_um']
+            table = pd.read_csv(path, usecols=cols, dtype={head.columns[0]: str})
+            pos = table.set_index(cols[0]).rename(
+                columns={'x_global_um': 'x', 'y_global_um': 'y'})
+            break
+    if pos is None or pos.empty:
+        return None
+    pos = pos.dropna()
+    pos.index = pos.index.astype(str)
+    if len(pos) > max_cells:
+        pos = pos.iloc[np.sort(np.random.default_rng(seed).choice(
+            len(pos), size=max_cells, replace=False))]
+    return pos
+
+
+def _category_colors(categories):
+    """One colour per category, the same for a category in every panel."""
+    base = [mcolors.to_hex(c) for name in ('tab20', 'tab20b', 'tab20c')
+            for c in plt.get_cmap(name).colors]
+    if len(categories) > len(base):
+        base = [mcolors.to_hex(plt.cm.hsv(i / len(categories)))
+                for i in range(len(categories))]
+    return dict(zip(categories, base))
+
+
+def _shared_prefix(names):
+    """A prefix ending in '_' that the labels of the reference carry
+    ('Reference_'), or ''. Labels without it ('undefined') are left out."""
+    names = [str(n) for n in names if '_' in str(n)]
+    if len(names) < 2:
+        return ''
+    prefix = os.path.commonprefix(names)
+    return prefix[:prefix.rfind('_') + 1]
+
+
+def _short_label(name, prefix):
+    name = str(name)
+    return name[len(prefix):] if prefix and name.startswith(prefix) and name != prefix else name
+
+
+def plot_label_maps(positions, labels_by_layer, title, shared_legend=True):
+    """
+    One map per normalization layer, the cells coloured by their label.
+
+    shared_legend: the labels mean the same in every panel (cell types), so
+    one colour per label and one legend; otherwise (niches, numbered per
+    layer) each panel colours its own labels and there is no legend.
+    """
+    layers = [l for l in labels_by_layer if labels_by_layer[l] is not None]
+    if positions is None or not layers:
+        return None
+    ncols = min(4, len(layers))
+    nrows = int(math.ceil(len(layers) / ncols))
+    xr = positions['x'].max() - positions['x'].min()
+    yr = positions['y'].max() - positions['y'].min()
+    panel_w = 3.4
+    panel_h = float(np.clip(panel_w * yr / max(xr, 1e-9), 1.6, 4.5))
+    colors = None
+    if shared_legend:
+        # the same colours as the composition plot: labels by their number of
+        # cells over all layers
+        counts = pd.concat([labels_by_layer[l] for l in layers]).value_counts()
+        colors = _category_colors(list(counts.index))
+    # legend below the panels: about 0.17 inch per row of six entries
+    legend_rows = int(math.ceil(len(colors) / 6)) if colors else 0
+    legend_h = 0.17 * legend_rows + 0.25 if legend_rows else 0.0
+    fig_h = panel_h * nrows + 0.6 + legend_h
+    fig, axes = plt.subplots(nrows, ncols, figsize=(panel_w * ncols, fig_h), squeeze=False)
+    size = float(np.clip(20000 / max(len(positions), 1), 0.5, 6))
+    for ax, layer in zip(axes.ravel(), layers):
+        lab = labels_by_layer[layer].reindex(positions.index)
+        shown = lab.notna()
+        ax.scatter(positions.loc[~shown, 'x'], positions.loc[~shown, 'y'], s=size,
+                   color='#dddddd', linewidths=0, rasterized=True)
+        if shared_legend:
+            c = lab[shown].map(colors)
+        else:
+            own = _category_colors(sorted(lab[shown].unique(), key=str))
+            c = lab[shown].map(own)
+        ax.scatter(positions.loc[shown, 'x'], positions.loc[shown, 'y'], s=size,
+                   c=list(c), linewidths=0, rasterized=True)
+        ax.set_title(layer, fontsize=9, pad=4)
+        ax.set_aspect('equal')
+        ax.axis('off')
+    for ax in axes.ravel()[len(layers):]:
+        ax.axis('off')
+    if shared_legend and colors:
+        from matplotlib.lines import Line2D
+        prefix = _shared_prefix(colors)
+        handles = [Line2D([0], [0], marker='o', linestyle='', markersize=6,
+                          markerfacecolor=col, markeredgewidth=0,
+                          label=_short_label(name, prefix))
+                   for name, col in colors.items()]
+        fig.legend(handles=handles, loc='lower center', ncol=min(6, len(handles)),
+                   fontsize=7, frameon=False, bbox_to_anchor=(0.5, 0.0))
+    fig.suptitle(title, fontsize=11)
+    plt.tight_layout(rect=(0, legend_h / fig_h, 1, 1 - 0.4 / fig_h), h_pad=1.5)
+    return fig
+
+
+def plot_label_composition(labels_by_layer, title):
+    """Share of each label per normalization layer, one horizontal bar each."""
+    layers = [l for l in labels_by_layer if labels_by_layer[l] is not None]
+    if not layers:
+        return None
+    shares = pd.DataFrame({l: labels_by_layer[l].value_counts(normalize=True)
+                           for l in layers}).fillna(0.0).T
+    order = pd.concat([labels_by_layer[l] for l in layers]).value_counts().index
+    shares = shares[order]
+    colors = _category_colors(list(order))
+    prefix = _shared_prefix(order)
+    fig, ax = plt.subplots(figsize=(10, 0.38 * len(layers) + 1.6))
+    left = np.zeros(len(layers))
+    for name in order:
+        ax.barh(range(len(layers)), shares[name].to_numpy(), left=left,
+                color=colors[name], edgecolor='white', linewidth=0.3,
+                label=_short_label(name, prefix))
+        left += shares[name].to_numpy()
+    ax.set_yticks(range(len(layers)))
+    ax.set_yticklabels(layers, fontsize=8)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1)
+    ax.set_xlabel('share of the cells')
+    ax.set_title(title, fontsize=11)
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.25 if len(layers) > 4 else -0.4),
+              ncol=min(6, len(order)), fontsize=7, frameon=False)
+    plt.tight_layout()
+    return fig
+
+
+def read_annotations(annotation_dir, hvg_threshold=None):
+    """
+    Cell-type labels per layer from annotation/<fraction>_HVG_<layer>_annotation.csv
+    at one HVG fraction: hvg_threshold when the run annotated at it, else the
+    largest fraction below 1.0, else 1.0. Returns (fraction, {layer: labels}).
+    """
+    files = glob(os.path.join(annotation_dir, '*_HVG_*_annotation.csv'))
+    by_frac = {}
+    for path in files:
+        m = re.match(r'^([0-9.]+)_HVG_(.+)_annotation\.csv$', os.path.basename(path))
+        if m:
+            by_frac.setdefault(float(m.group(1)), {})[m.group(2)] = path
+    if not by_frac:
+        return None, {}
+    fracs = sorted(by_frac)
+    if hvg_threshold is not None and any(abs(f - hvg_threshold) < 1e-9 for f in fracs):
+        frac = next(f for f in fracs if abs(f - hvg_threshold) < 1e-9)
+    else:
+        below = [f for f in fracs if f < 1.0]
+        frac = below[-1] if below else fracs[-1]
+    labels = {}
+    for layer in [l for l in NORM_ORDER if l in by_frac[frac]] + \
+            sorted(l for l in by_frac[frac] if l not in NORM_ORDER):
+        try:
+            table = pd.read_csv(by_frac[frac][layer], index_col=0)
+        except Exception:
+            continue
+        col = 'sup.clust' if 'sup.clust' in table.columns else table.columns[0]
+        series = table[col].astype(str)
+        series.index = series.index.astype(str)
+        labels[canonical_layer(layer)] = series
+    return frac, labels
+
+
+def read_annotation_reference(annotation_dir):
+    """The reference profile of the cell-type annotation, from the record the
+    annotation step writes (annotation/*_insitutype_inputs.tsv): its file name
+    and its number of cell types, or None."""
+    rows = []
+    for path in glob(os.path.join(annotation_dir, '*_insitutype_inputs.tsv')):
+        try:
+            rows.append(pd.read_csv(path, sep='\t'))
+        except Exception:
+            continue
+    if not rows:
+        return None
+    table = pd.concat(rows, ignore_index=True)
+    if 'reference' not in table.columns:
+        return None
+    names = sorted(set(table['reference'].dropna().astype(str)))
+    types = sorted(set(table['reference_types'].dropna().astype(int))) \
+        if 'reference_types' in table.columns else []
+    return {'names': names, 'types': types}
+
+
+def read_niche_labels(niche_dir, setting):
+    """Niche labels per layer at one (lambda, resolution) setting of the grid."""
+    labels = {}
+    pattern = re.compile(r'_niche_labels_(.+)_lambda([0-9.]+)_res([0-9.]+)\.csv$')
+    for path in sorted(glob(os.path.join(niche_dir, '*_niche_labels_*.csv'))):
+        m = pattern.search(os.path.basename(path))
+        if not m or (float(m.group(2)), float(m.group(3))) != setting:
+            continue
+        try:
+            table = pd.read_csv(path, dtype={'cell_ID': str})
+        except Exception:
+            continue
+        if not {'cell_ID', 'niche'}.issubset(table.columns):
+            continue
+        labels[canonical_layer(m.group(1))] = table.set_index('cell_ID')['niche'].astype(str)
+    order = [l for l in NORM_ORDER if l in labels] + sorted(l for l in labels if l not in NORM_ORDER)
+    return {l: labels[l] for l in order}
+
+
+# ----------------------------------------------------------------------------
+# The model of the batch-effect stage
+# ----------------------------------------------------------------------------
+RESPONSE_TEXT = {'log1p_rowsum': 'log(1 + library size)',
+                 'mean_residual_clipped': 'per-cell mean residual'}
+
+
+def model_formulas(row):
+    """The fitted model (MELM, mixed-effects linear model) and the model it is
+    compared with, as formulas, for one row of the batch-effect summary."""
+    response = RESPONSE_TEXT.get(str(row.get('response')), str(row.get('response')))
+    fixed = str(row.get('fixed_effect_column') or 'tissue_annotations')
+    vc = row.get('vc_column')
+    vc = '' if vc is None or (isinstance(vc, float) and not np.isfinite(vc)) else str(vc)
+    structure = str(row.get('model_structure') or 'fov')
+    if vc and structure.startswith('fov_in_'):
+        return (f'{response} ~ {fixed} + (1 | {vc}) + (1 | {vc}:FOV)',
+                f'{response} ~ {fixed} + (1 | {vc})')
+    return f'{response} ~ {fixed} + (1 | FOV)', f'{response} ~ {fixed}'
+
+
+def model_table_html(batch_summary):
+    """One row per group of layers that share a model."""
+    if batch_summary is None or 'response_class' not in batch_summary.columns:
+        return ''
+    groups = {}
+    for _, r in batch_summary.iterrows():
+        layer = str(r['layer'])
+        if str(r['response_class']) == 'constant_sum':
+            key = ('the same total in every cell', 'not fitted', '')
+        else:
+            melm, lr = model_formulas(r)
+            key = (RESPONSE_TEXT.get(str(r.get('response')), str(r.get('response'))), melm, lr)
+        groups.setdefault(key, []).append(layer)
+    body = ''.join(
+        f'<tr><td>{", ".join(layers)}</td><td>{resp}</td><td><code>{melm}</code></td>'
+        f'<td>{"<code>" + lr + "</code>" if lr else ""}</td></tr>\n'
+        for (resp, melm, lr), layers in groups.items())
+    return ('<table class="plain"><tr><th>Layers</th><th>Response</th>'
+            '<th>Model with a FOV effect (MELM)</th><th>Compared with</th></tr>\n'
+            + body + '</table>\n')
 
 
 # ----------------------------------------------------------------------------
@@ -770,11 +1057,10 @@ def _draw_raster_schematic(ax, fov_centers, scan_direction, title):
     norm = mcolors.Normalize(vmin=0, vmax=max(n_fovs - 1, 1))
     cmap = plt.cm.viridis
 
-    # Estimate tile size from spacing
-    xs = sorted(centers['fov_center_x_um'].unique())
-    ys = sorted(centers['fov_center_y_um'].unique())
-    dx = np.median(np.diff(xs)) if len(xs) > 1 else 0.5
-    dy = np.median(np.diff(ys)) if len(ys) > 1 else 0.5
+    centers = centers[np.isfinite(centers['fov_center_x_um'])
+                      & np.isfinite(centers['fov_center_y_um'])]
+    n_fovs = len(centers)
+    dx, dy = fov_tile_size(centers['fov_center_x_um'], centers['fov_center_y_um'])
 
     for _, row in centers.iterrows():
         x = row['fov_center_x_um'] - dx / 2
@@ -1052,7 +1338,9 @@ def plot_pc1_heatmap(corr_df):
 
     fig, ax = plt.subplots(figsize=(max(6, len(col_order) * 0.9),
                                      max(4, len(row_order) * 0.5)))
-    im = ax.imshow(pivot.values, aspect='auto', cmap='RdYlGn_r',
+    # colour by the absolute value: a strong negative correlation ties PC1 to
+    # expression level as much as a strong positive one
+    im = ax.imshow(np.abs(pivot.values), aspect='auto', cmap='RdYlGn_r',
                    vmin=0, vmax=1)
     ax.set_xticks(range(len(col_order)))
     ax.set_xticklabels(col_order, rotation=45, ha='right', fontsize=7)
@@ -1065,7 +1353,7 @@ def plot_pc1_heatmap(corr_df):
             if np.isfinite(val):
                 ax.text(j, i, f'{val:.2f}', ha='center', va='center', fontsize=6)
 
-    plt.colorbar(im, ax=ax, shrink=0.8, label='Spearman r(mean, |PC1|)')
+    plt.colorbar(im, ax=ax, shrink=0.8, label='|Spearman r(mean, |PC1 loading|)|')
     ax.set_title('PC1-Mean Expression Correlation')
     plt.tight_layout()
     return fig
@@ -1205,18 +1493,23 @@ def plot_hvg_benchmark_panels(hvg_df):
 
     # Filter to needed columns
     needed_cols = {'hvg_fraction', 'layer'}
-    has_coherence = 'spatial_coherence' in hvg_df.columns
-    has_auroc = 'marker_auroc_mean' in hvg_df.columns
+    has_coherence = ('spatial_coherence' in hvg_df.columns
+                     and hvg_df['spatial_coherence'].notna().any())
+    has_auroc = ('marker_auroc_mean' in hvg_df.columns
+                 and hvg_df['marker_auroc_mean'].notna().any())
 
     if not has_coherence and not has_auroc:
         return None
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    n_panels = int(has_coherence) + int(has_auroc)
+    fig, axes = plt.subplots(1, n_panels, figsize=(7 * n_panels, 5), squeeze=False)
+    axes = list(axes[0]) if n_panels == 2 else (
+        [axes[0][0], None] if has_coherence else [None, axes[0][0]])
 
-    # Get unique layers for coloring
+    # one colour per layer, eleven or more distinct ones
     layers = sorted(hvg_df['layer'].unique())
-    cmap = plt.colormaps['tab10']
-    color_map = {l: cmap(i) for i, l in enumerate(layers)}
+    cmap = plt.colormaps['tab20']
+    color_map = {l: cmap(i % 20) for i, l in enumerate(layers)}
 
     # ---- Left: Spatial Coherence ----
     ax = axes[0]
@@ -1232,10 +1525,7 @@ def plot_hvg_benchmark_panels(hvg_df):
         ax.set_ylabel('Spatial Coherence')
         ax.set_title('Clustering Spatial Coherence')
         ax.legend(fontsize=6, ncol=2, loc='best')
-    else:
-        ax.text(0.5, 0.5, 'No spatial coherence data', ha='center',
-                va='center', transform=ax.transAxes)
-        ax.set_title('Clustering Spatial Coherence')
+
 
     # ---- Right: Marker AUROC ----
     ax = axes[1]
@@ -1251,10 +1541,7 @@ def plot_hvg_benchmark_panels(hvg_df):
         ax.set_ylabel('Mean AUROC')
         ax.set_title('Mean AUROC of Marker Gene Discriminability')
         ax.legend(fontsize=6, ncol=2, loc='best')
-    else:
-        ax.text(0.5, 0.5, 'No AUROC data', ha='center',
-                va='center', transform=ax.transAxes)
-        ax.set_title('Mean AUROC of Marker Gene Discriminability')
+
 
     plt.tight_layout()
     return fig
@@ -1443,6 +1730,7 @@ STAGES = [
     ('batch_effect', 'FOV batch-effect evaluation', 'skip_batch_effect'),
     ('transformation', 'Variance stabilization analysis', None),
     ('hvg_benchmark', 'HVG selection benchmark', 'skip_hvg_bench'),
+    ('goal_metrics', 'Spatial coherence and marker AUROC', 'skip_goal_metrics'),
     ('annotation', 'Cell-type annotation (InSituType)', 'skip_annotation'),
     ('annotation_agreement', 'Annotation agreement', 'skip_annotation'),
     ('pathway', 'Pathway analysis of the selected HVGs', 'skip_pathway'),
@@ -1456,18 +1744,20 @@ MISSING_INPUT = {
                       'folder (the HVG benchmark was skipped or did not finish)'),
     'annotation': 'no annotation/*_annotation.csv beside the evaluation folder',
     'annotation_agreement': ('no *_pairwise_ari_*.csv under the evaluation '
-                             'folder (the annotation step was skipped)'),
+                             'folder (the annotation step did not run or did not finish)'),
     'pathway': ('no pathway_analysis_top_<fraction>_HVG_Hallmarks.csv in the '
-                'pathway folder (the pathway step was skipped)'),
+                'pathway folder (the pathway step did not run or did not finish)'),
     'niche': ('no niche/*_niche_summary_*.csv under the evaluation folder '
-              '(the niche step was skipped)'),
+              '(the niche step did not run or did not finish)'),
+    'goal_metrics': ('no goal_metrics/checkpoints/*.csv under the evaluation '
+                     'folder (neither the HVG benchmark nor the goal-metrics step ran to the end)'),
 }
 # Keys of report_sections in stages_computed.json: the sections whose status
 # depends on a stage of their own.
 SECTION_NAMES = ['FOV batch effect',
                  'Variance stabilization',
                  'HVG selection',
-                 'Cell-type annotation agreement']
+                 'Cell typing']
 
 
 def parse_flag(value):
@@ -1531,6 +1821,8 @@ def resolve_stages(results_dir, config=None, pathway_dir=None):
     niche_summaries = sorted(glob(os.path.join(results_dir, 'niche',
                                                '*_niche_summary_*.csv')))
     found['niche'] = os.path.dirname(niche_summaries[0]) if niche_summaries else None
+    goal = sorted(glob(os.path.join(results_dir, 'goal_metrics', 'checkpoints', '*.csv')))
+    found['goal_metrics'] = os.path.dirname(goal[0]) if goal else None
 
     stages = {}
     for key, label, flag in STAGES:
@@ -1551,11 +1843,16 @@ def resolve_stages(results_dir, config=None, pathway_dir=None):
                 reason += ' [inferred from the files: the workflow did not pass its flags]'
         stages[key] = {'label': label, 'skipped': skipped, 'computed': computed,
                        'reason': reason, 'source': source}
+    # spatial coherence and marker AUROC are part of the HVG benchmark; the
+    # separate step computes them only when the benchmark is skipped
+    if stages['hvg_benchmark']['computed']:
+        stages['goal_metrics'].update(skipped=False, computed=True, reason=None,
+                                      source=stages['hvg_benchmark']['source'])
     return stages
 
 
 def _not_computed_notice(reason):
-    return (f'<div class="box note"><b>Not computed:</b> {reason}.</div>\n')
+    return (f'<div class="box note"><b>Not computed:</b> {_reason_text(reason)}.</div>\n')
 
 
 def _bias_shift_pct(n_fov, slope):
@@ -1826,6 +2123,44 @@ def collect_run_metrics(results_dir, pathway_dir=None, dataset_name=None,
                         float(r['hvg_stability']) - float(r['random_stability_mean']),
                         layer=r['layer_c'], hvg_fraction=frac)
 
+    # ---- spatial coherence and marker AUROC without the benchmark ----------
+    # When the run skipped the HVG benchmark, the step goal_metrics computes
+    # its Phase 4 alone at the HVG threshold and writes rows in the format of
+    # the benchmark checkpoints; when the benchmark ran, its rows hold them.
+    if inputs['hvg_benchmark']['found']:
+        inputs['goal_metrics'] = dict(inputs['hvg_benchmark'], source='hvg_benchmark')
+    elif 'goal_metrics' in skipped:
+        inputs['goal_metrics'] = {'found': False, 'path': None,
+                                  'reason': skipped['goal_metrics']}
+    else:
+        goal_files = sorted(glob(os.path.join(results_dir, 'goal_metrics',
+                                              'checkpoints', '*.csv')))
+        frames = []
+        for f in goal_files:
+            try:
+                frames.append(pd.read_csv(f))
+            except Exception:
+                continue
+        goal = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        if goal.empty or 'hvg_fraction' not in goal.columns:
+            inputs['goal_metrics'] = {'found': False, 'path': None,
+                                      'reason': MISSING_INPUT['goal_metrics']}
+        else:
+            inputs['goal_metrics'] = {'found': True, 'path': os.path.dirname(goal_files[0]),
+                                      'reason': None, 'source': 'goal_metrics'}
+            name_col = 'normalization' if 'normalization' in goal.columns else 'layer'
+            goal['layer_c'] = goal[name_col].map(canonical_layer)
+            goal['hvg_fraction'] = goal['hvg_fraction'].astype(float)
+            goal = goal.drop_duplicates(subset=['layer_c', 'hvg_fraction'], keep='last')
+            for _, r in goal.iterrows():
+                frac = float(r['hvg_fraction'])
+                if 'spatial_coherence' in goal.columns and pd.notna(r['spatial_coherence']):
+                    add('spatial_coherence', r['spatial_coherence'],
+                        layer=r['layer_c'], hvg_fraction=frac)
+                if 'marker_auroc_mean' in goal.columns and pd.notna(r['marker_auroc_mean']):
+                    add('marker_auroc', r['marker_auroc_mean'],
+                        layer=r['layer_c'], hvg_fraction=frac)
+
     # ---- pathway neutrality -------------------------------------------------
     pdir = resolve_pathway_dir(results_dir, pathway_dir)
     pw_files = [] if 'pathway' in skipped else sorted(glob(
@@ -2077,6 +2412,12 @@ def _p_text(p, test):
     return f'{test} p &lt; 0.001' if p < 1e-3 else f'{test} p = {p:.3f}'
 
 
+def _and(items):
+    """'a', 'a and b', 'a, b and c'."""
+    items = [str(i) for i in items]
+    return items[0] if len(items) == 1 else ', '.join(items[:-1]) + ' and ' + items[-1]
+
+
 def _pct(fraction, digits=0):
     """A fraction as a percentage, '11%'."""
     if fraction is None or not np.isfinite(fraction):
@@ -2085,8 +2426,7 @@ def _pct(fraction, digits=0):
 
 
 # Below this shrinkage factor at the median FOV the report says that the bias
-# shift of block 1 is a lower bound; above it the shrinkage changes the shift
-# by less than 5 percent of its value.
+# shift of block 1 is a lower bound.
 SHRINKAGE_NOTE_BELOW = 0.95
 
 
@@ -2134,8 +2474,9 @@ def _assign_band(shift, p, cfg):
 
 
 # ----------------------------------------------------------------------------
-# The seven blocks. Each returns (rows, figure, html, status) where status is
-# 'computed' or 'not computed: <reason>'.
+# The seven blocks. Each returns (rows, figure, parts, status): rows of the
+# decision summary, a figure or None, a dict with the finding, recommendation,
+# warnings, notes and details as HTML, and 'computed' or 'not computed: <reason>'.
 # ----------------------------------------------------------------------------
 
 def _block_fov_drift(metrics, inputs, ref, version, bands):
@@ -2196,7 +2537,7 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
             ax.scatter([0], [value], marker='D', s=70, color=DATASET_COLOR,
                        edgecolors='black', linewidths=0.6, zorder=4,
                        label='this dataset')
-            ax.annotate(_fmt(value), (0, value), xytext=(6, 0),
+            ax.annotate(f'{value:.3g}', (0, value), xytext=(6, 0),
                         textcoords='offset points', fontsize=8,
                         color=DATASET_COLOR, va='center')
         if metric == 'bias_shift_pct':
@@ -2232,18 +2573,31 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
     icc = float(icc_sel['value'].iloc[0]) if len(icc_sel) else np.nan
     n_fov_text = _fmt(int(n_fov)) if np.isfinite(n_fov) else 'n/a'
 
-    finding = ''
-    if np.isfinite(icc):
-        finding += (f'The FOVs differ in library size beyond what the tissue '
-                    f'explains: {_pct(icc)} of the remaining variance lies '
-                    f'between FOVs ({_p_text(lrt_p, "likelihood-ratio test")}). ')
-    finding += (f'Along the acquisition order this FOV effect shifts by '
-                f'<b>{_fmt(shift, 0)}%</b> from the first to the last of '
-                f'{n_fov_text} FOVs ({_p_text(drift_p, "drift test")}).')
-    if np.isfinite(pos['benchmark_median']):
-        finding += (f' On the benchmark slides the shift has a median of '
-                    f'{_fmt(pos["benchmark_median"], 0)}% (range '
-                    f'{_fmt(pos["benchmark_min"], 0)} to {_fmt(pos["benchmark_max"], 0)}%).')
+    alpha = float(cfg['alpha'])
+    effect = np.isfinite(lrt_p) and lrt_p < alpha
+    drifts = np.isfinite(drift_p) and drift_p < alpha
+    if effect:
+        finding = (f'Library size differs between FOVs beyond what the tissue '
+                   f'explains: {_pct(icc)} of the remaining variance lies between '
+                   f'FOVs ({_p_text(lrt_p, "likelihood-ratio test")}). '
+                   if np.isfinite(icc) else
+                   f'Library size differs between FOVs beyond what the tissue '
+                   f'explains ({_p_text(lrt_p, "likelihood-ratio test")}). ')
+    else:
+        finding = (f'No evidence that library size differs between FOVs beyond '
+                   f'what the tissue explains ({_p_text(lrt_p, "likelihood-ratio test")}). ')
+    if drifts:
+        finding += (f'Along the FOV order this effect changes by <b>{_fmt(shift, 0)}%</b> '
+                    f'from the first to the last of {n_fov_text} FOVs '
+                    f'({_p_text(drift_p, "drift test")})')
+        finding += (f', against a median of {_fmt(pos["benchmark_median"], 0)}% '
+                    f'(range {_fmt(pos["benchmark_min"], 0)} to '
+                    f'{_fmt(pos["benchmark_max"], 0)}%) on the benchmark slides.'
+                    if np.isfinite(pos['benchmark_median']) else '.')
+    else:
+        finding += (f'No significant drift along the FOV order '
+                    f'({_p_text(drift_p, "drift test")}; change from the first to '
+                    f'the last of {n_fov_text} FOVs {_fmt(shift, 0)}%).')
     warnings = []
     if np.isfinite(shrinkage) and shrinkage < SHRINKAGE_NOTE_BELOW:
         warnings.append(
@@ -2255,7 +2609,8 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
         f'{_fmt(tau2, 4)} (95% cluster-bootstrap interval {_fmt(ci[0], 4)} to '
         f'{_fmt(ci[1], 4)}), {_p_text(lrt_p, "likelihood-ratio test")}, '
         f'&Delta;BIC = {_fmt(dbic, 1)} (positive: the model with a FOV effect '
-        f'fits better). Drift on the FOV index: slope {_fmt(slope, 5)} per FOV, '
+        f'fits better). Drift along the FOV order (the FOVs ranked by their number, '
+        f'or by the order the configuration gives): slope {_fmt(slope, 5)} per FOV, '
         f'Pearson r = {_fmt(drift_r, 2)}, {_p_text(drift_p, "drift test")}; '
         f'bias shift {_fmt(shift, 1)}%'
         + (f', higher than on {_fmt(pos["percentile_rank"], 0)}% of the '
@@ -2275,8 +2630,19 @@ def _block_fov_drift(metrics, inputs, ref, version, bands):
                              r.get('drift_pearson_r'), pd.Series(dtype=float),
                              'no band', 'see block 1', version))
         details += _signal_table_html(signals)
+    # the model of the raw-counts layer, as fitted
+    if info.get('path'):
+        try:
+            summ = pd.read_csv(info['path'])
+            raw = summ[summ['layer'].map(canonical_layer) == RAW_LAYER]
+            if len(raw):
+                finding += (f' <span class="model">Model: <code>'
+                            f'{model_formulas(raw.iloc[0])[0]}</code></span>')
+        except Exception:
+            pass
     parts = {'finding': finding, 'band': band, 'band_rule': rule,
-             'recommendation': action, 'warnings': warnings, 'details': details}
+             'recommendation': action if band else '', 'warnings': warnings,
+             'details': details}
     return rows, fig, parts, 'computed'
 
 
@@ -2485,8 +2851,10 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
             ax.set_yticks(y)
             ax.set_yticklabels(resid, fontsize=8)
             ax.invert_yaxis()
+            ref_hi = [float(_ref_series(ref, 'icc_reml', layer=l).max())
+                      for l in resid if len(_ref_series(ref, 'icc_reml', layer=l))]
             upper = np.nanmax(np.concatenate(
-                [vals, [num(icc_hi, l) for l in resid], [0.05]]))
+                [vals, [num(icc_hi, l) for l in resid], ref_hi, [0.05]]))
             ax.set_xlim(0, min(1.0, 1.25 * upper))
             ax.set_xlabel('FOV variance share of the per-cell mean residual'
                           + (' (dark line: 95 percent bootstrap interval)'
@@ -2525,26 +2893,40 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
     finding, warnings, details = '', [], ''
     if lib:
         others = [l for l in lib if l not in reducing and l != RAW_LAYER]
-        if reducing and others:
-            finding += (f'Compared with raw counts, the FOV effect on library size '
-                        f'is lower with <b>{listing(reducing)}</b> and not lower '
-                        f'with <b>{listing(others)}</b>. ')
-        elif reducing:
-            finding += (f'Compared with raw counts, the FOV effect on library size '
-                        f'is lower with every other layer of this kind: '
-                        f'<b>{listing(reducing)}</b>. ')
+        # a layer whose FOV effect is estimated at exactly zero has nothing left
+        # to reduce: its total no longer varies between FOVs
+        gone = [l for l in reducing if num(icc, l) == 0]
+        lower = [l for l in reducing if l not in gone]
+        parts_lib = []
+        if lower:
+            parts_lib.append(f'{_and(lower)} {"reduces" if len(lower) == 1 else "reduce"} '
+                             f'the FOV effect on library size compared with raw counts')
+        if others and lower:
+            parts_lib.append(f'{_and(others)} {"does" if len(others) == 1 else "do"} not')
         elif others:
-            finding += (f'Compared with raw counts, no layer lowers the FOV effect on '
-                        f'library size (<b>{listing(others)}</b>). ')
+            parts_lib.insert(0, f'{_and(others)} {"does" if len(others) == 1 else "do"} '
+                                f'not reduce the FOV effect on library size compared '
+                                f'with raw counts')
+        if gone:
+            parts_lib.append(f'{_and(gone)} {"has" if len(gone) == 1 else "have"} no '
+                             f'FOV effect left, because the total no longer varies '
+                             f'between FOVs')
+        if parts_lib:
+            finding += '; '.join(parts_lib) + '. '
+        elif len(lib) == 1:
+            finding += 'Raw counts are the only layer whose library size varies. '
     if resid:
         shares = []
         for layer in resid:
             rv = _ref_series(ref, 'icc_reml', layer=layer)
-            shares.append(f'{layer} {_pct(num(icc, layer))}'
-                          + (f' (benchmark median {_pct(float(np.median(rv)))})'
-                             if len(rv) else ''))
-        finding += (f'Share of the variance between FOVs in the Pearson-residual '
-                    f'layers, which have no library size: {"; ".join(shares)}. ')
+            p_layer = num(lrt_p, layer)
+            shares.append(
+                f'{layer} {_pct(num(icc, layer))}'
+                + (' (not significant)' if np.isfinite(p_layer) and p_layer >= 0.05 else '')
+                + (f', benchmark median {_pct(float(np.median(rv)))} (range '
+                   f'{_pct(float(rv.min()))} to {_pct(float(rv.max()))})' if len(rv) else ''))
+        finding += (f'In the layers of residuals, which have no library size, the '
+                    f'FOVs hold this share of the variance: {"; ".join(shares)}. ')
         items = []
         for layer in resid:
             share, lo, hi = num(icc, layer), num(icc_lo, layer), num(icc_hi, layer)
@@ -2561,8 +2943,8 @@ def _block_residual_fov(metrics, inputs, ref, version, bands):
             f'compared with that of the raw counts.</p>\n<ul>\n'
             + '\n'.join(items) + '\n</ul>\n')
     if constant:
-        finding += (f'The layers {listing(constant)} give every cell the same '
-                    f'total and so have no FOV effect on library size to measure.')
+        finding += (f'{_and(constant)} give every cell the same total, so they '
+                    f'have no FOV effect on library size to measure.')
         if caveat:
             warnings.append(caveat)
         details += f'<p class="caption">{no_variability_sentence(constant)}</p>\n'
@@ -2676,21 +3058,40 @@ def _block_variance(metrics, inputs, ref, version, bands):
     fig.colorbar(im, ax=axes, shrink=0.8, label='binned CV (lower = more stable)')
 
     ranked = sorted(fam_med.items(), key=lambda kv: kv[1])
-    finding = (f'The transformation that stabilizes the variance best on this '
-               f'dataset is <b>{best_fam}</b> (median binned CV over the normalizations: '
-               f'{", ".join(f"{k} {_fmt(v, 2)}" for k, v in ranked)}; lower is '
-               f'more stable).')
+    fam_n = {k: len(v) for k, v in fam.items()}
+
+    def fam_text(k, v):
+        where = ('on raw counts only' if fam_n[k] == 1
+                 else f'median over {fam_n[k]} normalizations')
+        return f'{k} {_fmt(v, 2)} ({where})'
+    finding = (f'Binned CV of each transformation (lower: the variance depends less '
+               f'on the mean): {"; ".join(fam_text(k, v) for k, v in ranked)}.')
+
+    def comparable(layer, transformation):
+        # under these the binned CV rests on a small minority of the genes
+        small = re.match(r'^log\(x\+0?\.\d+\)$', str(transformation)) is not None
+        return not small and canonical_layer(layer) != 'spanorm.pearson'
+    best_cmp = {}
+    for layer in row_order:
+        series = pivot.loc[layer].dropna()
+        series = series[[comparable(layer, tr) for tr in series.index]]
+        if len(series):
+            best_cmp[layer] = series.idxmin()
     details = (
-        f'<p>Lowest binned CV per normalization: '
-        f'{"; ".join(f"{k}: {v}" for k, v in best_per_norm.items() if v)}. '
-        f'Lowest value overall: {_fmt(float(overall["value"]), 3)} '
-        f'({overall["layer"]} with {overall["transformation"]}).</p>\n')
+        f'<p>Lowest binned CV per normalization, among the combinations whose CV '
+        f'uses most of the genes: '
+        f'{"; ".join(f"{k}: {v}" for k, v in best_cmp.items())}.</p>\n')
+    run_layers = set(_metric_value(metrics, 'response_class')['layer'].dropna())
+    missing_layers = [l for l in NORM_ORDER if l in run_layers and l not in pivot.index]
+    notes = ([f'No binned CV for {_and(missing_layers)}: the transformation analysis '
+              f'wrote no value for {"this layer" if len(missing_layers) == 1 else "these layers"}.']
+             if missing_layers else [])
     warnings = ['The binned CV of a combination uses only the genes with a '
                 'positive mean and variance under it. Under log(x+c) with c '
                 'below 1 and for SpaNorm-pearson these can be a small minority '
                 'of the genes, so those values are not comparable with the others.']
     parts = {'finding': finding, 'recommendation': text, 'warnings': warnings,
-             'details': details}
+             'notes': notes, 'details': details}
     return rows, fig, parts, 'computed'
 
 
@@ -2705,7 +3106,7 @@ def _block_goals(metrics, inputs, ref, version, bands):
     for key, g in goals.items():
         metric = g['metric']
         higher = bool(g.get('higher_is_better', True))
-        group = 'pathway' if metric == 'pathway_neutrality' else 'hvg_benchmark'
+        group = 'pathway' if metric == 'pathway_neutrality' else 'goal_metrics'
         info = inputs.get(group, {'found': False, 'reason': 'no input'})
         sel = _metric_value(metrics, metric).dropna(subset=['value'])
         if not info['found'] or sel.empty:
@@ -2747,17 +3148,16 @@ def _block_goals(metrics, inputs, ref, version, bands):
         ref_top = ', '.join(l for l in ref_order.index if ref_ranks[l] == 1) \
             if len(ref_order) else None
         texts.append(
-            f'<li><b>{g["label"]}</b>: best here <b>{top}</b> '
-            f'({g["metric_label"]} {_fmt(float(order.iloc[0]), 2)})'
-            + (f'; best on the benchmark <b>{ref_top}</b> (median '
+            f'<li><b>{g["label"]}</b> ({g["metric_label"]}, '
+            f'{"higher" if higher else "lower"} is better): <b>{top}</b> first on this '
+            f'dataset ({_fmt(float(order.iloc[0]), 2)})'
+            + (f', <b>{ref_top}</b> first on the benchmark slides (median '
                f'{_fmt(float(ref_order.iloc[0]), 2)})' if ref_top else '')
             + '.</li>')
         details.append(
-            f'<li><b>{g["label"]}</b> ({g["metric_label"]}, '
-            f'{"higher" if higher else "lower"} is better; one value per method, '
-            f'the median over the HVG fractions of the run; benchmark: '
-            f'{coverage}). {g["text"]}</li>')
-        recs.append(f'<b>{g["label"]}</b>: {g["recommended_label"]}')
+            f'<li><b>{g["label"]}</b>: one value per method, the median over the HVG '
+            f'fractions the run used; benchmark: {coverage}.</li>')
+        recs.append(f'<b>{g["label"]}</b>: {g["recommended_label"]}. {g["text"]}')
         panels.append((g['label'], g['metric_label'], higher, order, ref_med, ranks))
 
     if not panels:
@@ -2790,7 +3190,7 @@ def _block_goals(metrics, inputs, ref, version, bands):
 
     finding = '<ul>\n' + '\n'.join(texts) + '\n</ul>\n'
     notes = [f'Not computed: {lbl} ({rsn}).' for lbl, rsn in missing]
-    parts = {'finding': finding, 'recommendation': '; '.join(recs) + '.',
+    parts = {'finding': finding, 'recommendation': ' '.join(recs),
              'warnings': [], 'notes': notes,
              'details': '<ul>\n' + '\n'.join(details) + '\n</ul>\n'}
     status = 'computed' if not missing else \
@@ -2893,17 +3293,34 @@ def _block_hvg(metrics, inputs, ref, version, bands):
         medians.append(f'{frac:.0%}: {_fmt(float(per_frac[frac]), 3)}')
     helps = [frac for frac in fracs if above.get(frac, (0, 0))[1]
              and above[frac][0] > above[frac][1] / 2]
-    verdict = ('Selecting HVGs gives more stable clusters than random gene sets '
-               'of the same size in most layers only at '
-               + ', '.join(f'{f:.0%}' for f in helps)) if helps else \
-        ('Selecting HVGs does not give more stable clusters than random gene '
-         'sets of the same size in most layers at any fraction')
-    finding = verdict + (f' (layers above the random sets: {"; ".join(counts)})'
-                         if counts else '') + '.'
+    tested = [f for f in fracs if above.get(f, (0, 0))[1]]
+    if helps and len(helps) == len(tested):
+        verdict = ('Selecting HVGs gives more stable clusters than random gene sets of '
+                   'the same size in most layers at '
+                   + ('the only fraction tested, ' if len(tested) == 1 else 'every fraction tested, ')
+                   + _and(f'{f:.0%}' for f in helps))
+    elif helps:
+        verdict = ('Selecting HVGs gives more stable clusters than random gene sets of '
+                   'the same size in most layers only at '
+                   + _and(f'{f:.0%}' for f in helps))
+    else:
+        verdict = ('Selecting HVGs does not give more stable clusters than random gene '
+                   'sets of the same size in most layers at any fraction tested')
+    gains = []
+    for frac in fracs:
+        rv = _ref_series(ref, 'delta_ari_hvg_random', hvg_fraction=frac)
+        if len(rv):
+            pos_f = _position(float(per_frac[frac]), rv)
+            gains.append(f'{frac:.0%}: median gain {_fmt(float(per_frac[frac]), 2)}, '
+                         f'benchmark median {_fmt(pos_f["benchmark_median"], 2)}')
+    finding = (verdict + (f' (layers above the random sets: {"; ".join(counts)})'
+                          if counts else '') + '.'
+               + (f' Gain in cluster stability (ARI): {"; ".join(gains)}.' if gains else ''))
     details = (f'<p>Median gain in clustering stability (&Delta;ARI, HVG set minus '
-               f'random sets) over the layers: {"; ".join(medians)}. The gain '
-               f'measures stability, not correctness.</p>\n')
-    parts = {'finding': finding, 'recommendation': cfg['text'], 'warnings': [],
+               f'random sets) over the layers: {"; ".join(medians)}.</p>\n')
+    parts = {'finding': finding, 'recommendation': cfg['text'],
+             'warnings': ['The gain measures how stable the clusters are, not whether '
+                          'they are right.'],
              'details': details}
     return rows, fig, parts, 'computed'
 
@@ -2981,12 +3398,14 @@ def _block_caveat(metrics, inputs, ref, version, bands):
     # the first sentence of the cross-method caveat names the method; the
     # rest of it says what the fixed caveat says
     cross = bands.get('cross_method_caveat', {}).get('text', '').split('. ')[0].rstrip('.')
-    warnings = [(f'{cross}. ' if cross and focus in divergent else '') + fixed]
+    most_divergent = min(layers, key=lambda l: float(per[l])) if layers else None
+    warnings = [fixed]
+    recommendation = f'{cross}.' if cross and focus == most_divergent else ''
     details = (f'<p class="caption">Bars: mean ARI of each method against the other '
                f'methods; black tick: benchmark median; dotted line: divergence '
                f'threshold {divergent_thr:g}.</p>\n')
-    parts = {'finding': finding, 'recommendation': '', 'warnings': warnings,
-             'details': details}
+    parts = {'finding': finding, 'recommendation': recommendation,
+             'warnings': warnings, 'details': details}
     return rows, fig, parts, 'computed'
 
 
@@ -3123,9 +3542,9 @@ def _block_niches(metrics, inputs, ref, version, bands):
                    frameon=False, bbox_to_anchor=(0.4, -0.03))
     plt.tight_layout()
 
-    finding = (f'Niches identified with BANKSY on every layer, shown at {setting_text} '
-               f'(one of {len(settings)} settings):\n<ul>\n' + '\n'.join(texts)
-               + '\n</ul>\n')
+    finding = (f'<p>Niches identified with BANKSY on every layer, at {setting_text} '
+               f'(one of the {len(settings)} settings of the grid):</p>\n<ul>\n'
+               + '\n'.join(texts) + '\n</ul>\n')
     details = (f'<p>{cfg["text"]}</p>\n'
                '<p class="caption">The enrichment rows measure agreement with the '
                'region annotations supplied with the dataset (external); the '
@@ -3226,7 +3645,7 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
                            ('notes', []), ('details', ''), ('band', None),
                            ('band_rule', '')):
             parts.setdefault(key, empty)
-        # everything the block says about itself, as one piece of HTML
+        # details, notes and warnings of the block as one piece of HTML
         html = parts['details'] + ''.join(
             f'<p>{text}</p>\n' for text in parts['notes'] + parts['warnings'])
         blocks.append(dict(parts, name=name, status=status, figure=fig, html=html))
@@ -3239,18 +3658,28 @@ def build_decision_summary(results_dir, reference_path=None, bands=None,
 
 # How each block of the decision summary appears in the report: its title and
 # the anchor of the section that holds its figure and details.
+# The anchor of the subsection that shows each block's figure.
+BLOCK_ANCHOR = {
+    '1 FOV drift': 'fov-drift',
+    '2 Residual FOV effect by normalization': 'fov-layers',
+    '3 Variance stabilization': 'variance',
+    '4 Normalization by goal': 'goals',
+    '5 HVG threshold': 'hvg',
+    '6 Caveat': 'celltypes-agreement',
+    '7 Spatial niches': 'niches',
+}
 BLOCK_DISPLAY = {
     '1 FOV drift': ('FOV drift', 'fov'),
     '2 Residual FOV effect by normalization': ('FOV effect by normalization layer', 'fov'),
     '3 Variance stabilization': ('Variance stabilization', 'variance'),
     '4 Normalization by goal': ('Normalization by analysis goal', 'goals'),
     '5 HVG threshold': ('HVG selection', 'hvg'),
-    '6 Caveat': ('Agreement between normalizations', 'annotation'),
+    '6 Caveat': ('Agreement between normalizations', 'celltypes'),
     '7 Spatial niches': ('Spatial niches', 'niches'),
 }
 # Blocks whose recommendation is a row of Supplementary Table 1.
 RECOMMENDATION_FROM_TABLE = {'1 FOV drift', '3 Variance stabilization',
-                             '4 Normalization by goal', '5 HVG threshold'}
+                             '4 Normalization by goal', '5 HVG threshold', '6 Caveat'}
 # The sections of the report, in order: anchor and title. The contents box
 # and the headings are built from this list; the last one is not numbered.
 REPORT_SECTIONS = [
@@ -3260,25 +3689,31 @@ REPORT_SECTIONS = [
     ('variance', 'Variance stabilization'),
     ('hvg', 'HVG selection'),
     ('goals', 'Normalization by analysis goal'),
-    ('annotation', 'Cell-type annotation agreement'),
+    ('celltypes', 'Cell typing'),
     ('niches', 'Spatial niches'),
     ('glossary', 'Abbreviations and terms'),
 ]
 # The section that shows the results of each stage.
 STAGE_SECTION = {'batch_effect': 'fov', 'transformation': 'variance',
-                 'hvg_benchmark': 'hvg', 'annotation': 'annotation',
-                 'annotation_agreement': 'annotation', 'pathway': 'goals',
-                 'niche': 'niches'}
+                 'hvg_benchmark': 'hvg', 'goal_metrics': 'goals',
+                 'annotation': 'celltypes', 'annotation_agreement': 'celltypes',
+                 'pathway': 'goals', 'niche': 'niches'}
 GLOSSARY = [
+    ('BISTRO', 'Bias Identification in Spatial TRanscriptOmics, the pipeline '
+               'that wrote this report'),
     ('FOV', 'field of view, one imaged tile of the slide'),
     ('HVG', 'highly variable genes'),
-    ('iST', 'imaging-based spatial transcriptomics'),
+    ('MELM', 'mixed-effects linear model: tissue category as a fixed effect and '
+             'a random intercept per FOV (section Model)'),
     ('CPM, CP10K, CP100', "counts per million, per ten thousand and per hundred: "
                           "each cell's counts scaled to that total"),
     ('Library size', 'total counts of a cell'),
     ('Bias shift', 'change of the FOV effect on library size from the first to '
-                   'the last FOV in acquisition order, in percent'),
+                   'the last FOV along the FOV order, in percent'),
     ('LRT', 'likelihood-ratio test of the FOV random intercept'),
+    ('Benjamini-Hochberg', 'correction of p-values for the number of tests; '
+                           'the corrected value is called q'),
+    ('SD', 'standard deviation'),
     ('BIC, &Delta;BIC', 'Bayesian information criterion; &Delta;BIC is the BIC '
                         'of the model without a FOV effect minus that of the '
                         'model with one (positive: the FOV effect is supported)'),
@@ -3288,9 +3723,26 @@ GLOSSARY = [
                            'between FOVs, &tau;<sup>2</sup> / (&tau;<sup>2</sup> + '
                            '&sigma;<sup>2</sup>)'),
     ('CV', 'coefficient of variation'),
+    ('Binned CV', 'genes sorted by mean expression into 20 bins of equal size; '
+                  'the coefficient of variation, across bins, of the median '
+                  'gene variance per bin after transformation. Lower means the '
+                  'variance depends less on the mean'),
     ('PC1', 'first principal component'),
     ('ARI', 'adjusted Rand index: agreement of two partitions, 1 for identical'),
     ('AUROC', 'area under the receiver operating characteristic curve'),
+    ('Spatial coherence', 'share of the 15 nearest spatial neighbours of a cell '
+                          'that fall in its own cluster, averaged over cells'),
+    ('Marker AUROC', 'AUROC with which each of the top five marker genes of a '
+                     'reference cell type separates that type from the other '
+                     'cells, averaged over genes and types'),
+    ('InSituType', 'cell typing method that assigns each cell to the closest '
+                   'cell type of a reference profile'),
+    ('BANKSY', 'clustering that combines the expression of a cell with that of '
+               'its neighbours to find spatial niches; lambda weights the '
+               'neighbours and resolution sets how many niches are found'),
+    ('CHAOS', 'spatial continuity of a partition: on coordinates scaled per '
+              'axis, the mean distance from each cell to the nearest cell with '
+              'the same label (lower: more continuous)'),
     ('NMI', 'normalized mutual information'),
     ('Percentile rank', 'share of the benchmark slides whose value lies below '
                         'this dataset (decision_summary.csv)'),
@@ -3315,6 +3767,25 @@ def _section_link(anchor):
     return f'<a href="#{anchor}">{number}. {titles[anchor]}</a>'
 
 
+def _esc(text):
+    """Text that comes from data or messages, made safe for the HTML."""
+    import html as _html
+    return _html.escape(str(text), quote=False)
+
+
+def _reason_text(reason):
+    """A stage or block reason for the reader: switched off by the
+    configuration, or not found, with the technical detail in small print."""
+    reason = str(reason)
+    m = re.match(r'^skipped by configuration \((\w+) = true\)$', reason)
+    if m:
+        return f'switched off in the configuration (<code>{m.group(1)} = true</code>)'
+    if reason.startswith('failed:'):
+        return (f'the report could not compute it <span class="detail">'
+                f'{_esc(reason[len("failed:"):].strip())}</span>')
+    return f'no output of this stage was found; <span class="detail">{_esc(reason)}</span>'
+
+
 def _box(kind, text, label=''):
     """A recommendation ('rec'), caution ('warn') or note ('note') box."""
     label = f'<b>{label}</b> ' if label else ''
@@ -3328,7 +3799,11 @@ def _img(fig, alt=''):
 def _reason_of(status):
     """The reason of a 'not computed: <reason>' or 'not computed (<reason>)' status."""
     text = status[len('not computed'):].strip()
-    return text[1:].strip() if text.startswith(':') else text.strip('()')
+    if text.startswith(':'):
+        return text[1:].strip()
+    if text.startswith('(') and text.endswith(')'):
+        return text[1:-1]
+    return text
 
 
 def _percent_list(values):
@@ -3347,8 +3822,9 @@ def _stages_table(stages, config, flags_given):
         settings.append(('HVG selection at the fractions',
                          _percent_list(config['hvg_fractions'])))
     if config.get('annotation_fractions'):
-        settings.append(('Cell-type annotation and pathway analysis at the HVG fractions',
-                         _percent_list(config['annotation_fractions'])))
+        with_pathway = stages.get('pathway', {}).get('computed')
+        settings.append(('Cell-type annotation' + (' and pathway analysis' if with_pathway else '')
+                         + ' at the HVG fractions', _percent_list(config['annotation_fractions'])))
     html = '<h3>What this run computed</h3>\n<table class="plain stages">\n'
     if settings:
         html += '<tr><th>Run setting</th><th colspan="2">Value</th></tr>\n'
@@ -3358,8 +3834,10 @@ def _stages_table(stages, config, flags_given):
     for key, stage in stages.items():
         if stage['computed']:
             status = '<span class="ok">computed</span>'
+            if key == 'goal_metrics' and stages.get('hvg_benchmark', {}).get('computed'):
+                status += ' (in the HVG benchmark)'
         else:
-            status = f'<span class="no">not computed</span>: {stage["reason"]}'
+            status = f'<span class="no">not computed</span>: {_reason_text(stage["reason"])}'
         link = _section_link(STAGE_SECTION[key]) if stage['computed'] else ''
         html += f'<tr><td>{stage["label"]}</td><td>{status}</td><td>{link}</td></tr>\n'
     html += '</table>\n'
@@ -3373,17 +3851,19 @@ def _finding_card(block):
     """One block of the decision summary: finding, recommendation, cautions."""
     title, anchor = BLOCK_DISPLAY[block['name']]
     label = BLOCK_CLASS_LABEL.get(block['name'], EVIDENCE_CLASS[block['name']])
-    tags = ''.join(f'<span class="tag tag-{c.split()[0]}">{c}</span>'
-                   for c in label.split('; '))
+    tags = ' '.join(f'<span class="tag tag-{c.split()[0]}">{c}</span>'
+                    for c in label.split('; '))
     band = ''
     if block.get('band'):
-        band = (f'<span class="band band-{block["band"]}">{block["band"]}</span>'
+        band = (f' <span class="band band-{block["band"]}">{block["band"]}</span> '
                 f'<span class="band-rule">{block.get("band_rule", "")}</span>')
+    number = block['name'].split()[0]
     html = (f'<div class="finding">\n<div class="finding-head">'
-            f'<a href="#{anchor}">{title}</a>{tags}{band}</div>\n')
+            f'<a href="#{BLOCK_ANCHOR[block["name"]]}">{title}</a> {tags}{band} '
+            f'<span class="block-no">block {number}</span></div>\n')
     status = block['status']
     if status.startswith('not computed'):
-        html += _box('note', f'{_reason_of(status)}.', 'Not computed:')
+        html += _box('note', f'{_reason_text(_reason_of(status))}.', 'Not computed:')
     else:
         finding = block['finding']
         html += finding if finding.lstrip().startswith('<') else f'<p>{finding}</p>\n'
@@ -3391,8 +3871,10 @@ def _finding_card(block):
             source = (' (Supplementary Table 1)'
                       if block['name'] in RECOMMENDATION_FROM_TABLE else '')
             html += _box('rec', block['recommendation'], f'Recommendation{source}:')
-    html += ''.join(_box('warn', w, 'Caution:') for w in block['warnings'])
-    html += ''.join(_box('note', n) for n in block['notes'])
+    html += ''.join(_box('note', _esc(n)) for n in block['notes'])
+    if block['warnings'] and not status.startswith('not computed'):
+        html += (f'<p class="caption">Cautions on reading this result: '
+                 f'<a href="#{BLOCK_ANCHOR[block["name"]]}">in its section</a>.</p>\n')
     return html + '</div>\n'
 
 
@@ -3402,10 +3884,10 @@ def render_decision_summary(summary, stages_html):
     figures and details of the blocks are in the sections that follow."""
     n_ref = summary.get('n_reference_slides') or 0
     html = _heading('summary')
-    html += ('<p class="lead">What the diagnostics show on this dataset and what '
-             'Supplementary Table 1 of the BISTRO paper recommends, each result '
-             'compared with the same measure on the benchmark slides. Figures and '
-             'details follow in the sections below.</p>\n')
+    html += ('<p class="lead">For each diagnostic, this summary gives what the dataset '
+             'shows, how it compares with the benchmark slides where a benchmark value '
+             'exists, and what Supplementary Table 1 of the BISTRO paper recommends. '
+             'Figures and details follow in the sections below.</p>\n<!--input-checks-->\n')
     html += stages_html
     notes = []
     for note in summary['notes']:
@@ -3414,20 +3896,21 @@ def render_decision_summary(summary, stages_html):
         if 'is itself a benchmark slide' in note:
             note = (f'this dataset is one of the benchmark slides and is left out '
                     f'of its own comparison, which uses the other {n_ref}')
-        notes.append(note[0].upper() + note[1:] + '.')
-    reference = (f'Benchmark: {summary["reference_version"]}.' if n_ref
-                 else 'Without benchmark slides.')
-    html += (f'<p class="caption">{" ".join([reference] + notes)} Every value of '
-             f'this summary, with the benchmark median, range and percentile '
-             f'rank, is in decision_summary.csv beside this report; the status '
-             f'of each stage is in stages_computed.json.</p>\n')
-    html += ('<h3>Findings</h3>\n<p class="caption">Each finding is tagged by what '
-             'it rests on: <span class="tag tag-statistical">statistical</span> the '
-             'data themselves, <span class="tag tag-internal">internal</span> the '
-             'consistency of a pipeline or the agreement between pipelines, '
-             '<span class="tag tag-external">external</span> agreement with region '
-             'annotations supplied with the dataset, the only evidence about '
-             'biological correctness.</p>\n')
+        notes.append(_esc(note[0].upper() + note[1:]) + '.')
+    m = re.match(r'^(.*?) \((\d+) slides', str(summary['reference_version']))
+    reference = (f'Benchmark: {m.group(2) if m else n_ref} slides analysed with the same '
+                 f'pipeline ({_esc(m.group(1) if m else summary["reference_version"])}).'
+                 if n_ref else 'No benchmark slides: results are shown without comparison.')
+    html += (f'<p class="caption">{" ".join([reference] + notes)} The decision table '
+             f'decision_summary.csv beside this report holds the values of the blocks '
+             f'with their benchmark median, range and percentile rank; '
+             f'stages_computed.json holds the status of each stage.</p>\n')
+    html += ('<h3>Findings</h3>\n<p class="caption">Tags give the kind of evidence: '
+             '<span class="tag tag-statistical">statistical</span> a property of the '
+             'data, <span class="tag tag-internal">internal</span> consistency within '
+             'or between pipelines, <span class="tag tag-external">external</span> '
+             'agreement with region annotations supplied with the dataset, the only '
+             'check of biological correctness.</p>\n')
     html += ''.join(_finding_card(b) for b in summary['blocks'])
     return html
 
@@ -3476,6 +3959,10 @@ img { max-width: 100%; height: auto; border: 1px solid #e3e6e9; border-radius: 4
 .band-moderate { background: #c98a00; }
 .band-concerning { background: #c0392b; }
 .band-rule { font-weight: 400; font-size: 12px; color: var(--muted); }
+.block-no { font-weight: 400; font-size: 11px; color: var(--muted); float: right; }
+.model { display: block; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.detail { font-size: 11.5px; color: var(--muted); }
+.scroll { overflow-x: auto; }
 .ok { color: var(--ok); font-weight: 600; }
 .no { color: var(--no); font-weight: 600; }
 table.plain { border-collapse: collapse; font-size: 13px; margin: 8px 0; background: #fff; }
@@ -3518,7 +4005,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
     config = dict(config or {})
     flags_given = any(config.get(k) is not None
                       for k in ('skip_hvg_bench', 'skip_annotation', 'skip_pathway',
-                                'skip_batch_effect', 'skip_niche'))
+                                'skip_batch_effect', 'skip_niche', 'skip_goal_metrics'))
     stages = resolve_stages(results_dir, config, pathway_dir=pathway_dir or None)
     skipped = {k: v['reason'] for k, v in stages.items() if v['skipped']}
     section_status = {}
@@ -3554,18 +4041,20 @@ def generate_html_report(results_dir, dataset_name, output_html,
                            f'{type(exc).__name__}: {exc}', 'Error:'))
         decision_status = {'error': f'{type(exc).__name__}: {exc}'}
 
-    def block_body(name, with_warnings=True):
+    no_summary = _box('note', 'the decision summary could not be generated (see '
+                              'section 1), so this part is not shown.', 'Not shown:')
+
+    def block_body(name):
         """Figure, details, notes and cautions of a decision block, for its section."""
         b = blocks.get(name)
         if b is None:
-            return ''
+            return no_summary
         if b['status'].startswith('not computed'):
-            return _box('note', f'{_reason_of(b["status"])}.', 'Not computed:')
+            return _not_computed_notice(_reason_of(b['status']))
         out = _img(b['figure'], BLOCK_DISPLAY[name][0]) if b['figure'] is not None else ''
         out += b['details']
-        out += ''.join(_box('note', n) for n in b['notes'])
-        if with_warnings:
-            out += ''.join(_box('warn', w, 'Caution:') for w in b['warnings'])
+        out += ''.join(_box('note', _esc(n)) for n in b['notes'])
+        out += ''.join(_box('warn', w, 'Caution:') for w in b['warnings'])
         return out
 
     # ==== Dataset overview: spatial overview and input checks. Both are
@@ -3577,7 +4066,41 @@ def generate_html_report(results_dir, dataset_name, output_html,
         return None if batch_stage['skipped'] else find_file(results_dir, pattern)
 
     html = _heading('overview')
+    checks_warning = ''
     cell_overview_file = find_batch_file("*cell_overview*")
+    cell_overview = pd.read_csv(cell_overview_file) if cell_overview_file else None
+    batch_summary_file = find_batch_file("*batch_effect_summary*")
+    batch_summary = pd.read_csv(batch_summary_file) if batch_summary_file else None
+    parent_dir = os.path.dirname(os.path.abspath(results_dir.rstrip(os.sep)))
+    annotation_dir = stages['annotation']['source'] or os.path.join(parent_dir, 'annotation')
+    reference = (read_annotation_reference(annotation_dir)
+                 if stages['annotation']['computed'] else None)
+    facts = [('Dataset', _esc(dataset_name))]
+    if batch_summary is not None and len(batch_summary):
+        first = batch_summary.iloc[0]
+        if 'technology' in batch_summary.columns and pd.notna(first.get('technology')):
+            facts.append(('Platform', str(first['technology'])))
+        for column, label in (('n_cells', 'Cells'), ('n_fov', 'Fields of view (FOVs)')):
+            if column in batch_summary.columns and pd.notna(first.get(column)):
+                facts.append((label, f'{int(first[column]):,}'))
+        vc = first.get('vc_column') if 'vc_column' in batch_summary.columns else None
+        if isinstance(vc, str) and vc and 'n_patients' in batch_summary.columns \
+                and pd.notna(first.get('n_patients')):
+            facts.append((f'Levels of {vc}', f'{int(first["n_patients"]):,}'))
+    if cell_overview is not None and 'tissue' in cell_overview.columns:
+        facts.append(('Tissue categories', ', '.join(sorted(
+            cell_overview['tissue'].dropna().astype(str).unique()))))
+    if reference:
+        types = (f' ({", ".join(str(n) for n in reference["types"])} cell types)'
+                 if reference['types'] else '')
+        facts.append(('Cell-type annotation reference',
+                      _esc(', '.join(reference['names'])) + types))
+    elif stages['annotation']['skipped']:
+        facts.append(('Cell-type annotation reference',
+                      f'none: {_reason_text(stages["annotation"]["reason"])}'))
+    html += ('<table class="plain">\n' + ''.join(
+        f'<tr><th scope="row">{k}</th><td>{v}</td></tr>\n' for k, v in facts)
+        + '</table>\n')
     if batch_stage['skipped']:
         html += _box('note', f'the spatial overview and the input checks come from '
                              f'the FOV batch-effect stage, {batch_stage["reason"]}.',
@@ -3586,7 +4109,6 @@ def generate_html_report(results_dir, dataset_name, output_html,
         html += _box('note', 'no *cell_overview* file under the evaluation folder '
                              '(the FOV batch-effect stage writes it).', 'Not computed:')
     else:
-        cell_overview = pd.read_csv(cell_overview_file)
         fig = plot_cell_overview(cell_overview)
         if fig:
             html += '<h3>Spatial overview</h3>\n' + _img(fig, 'Spatial overview')
@@ -3599,10 +4121,14 @@ def generate_html_report(results_dir, dataset_name, output_html,
                      'merged onto the right cells, in the right coordinate space, '
                      'and that every cell has a FOV, before any result is read.</p>\n'
                      + table)
-            if '>FAIL<' in table or '>WARN<' in table:
-                html += _box('warn', 'At least one input check did not pass (FAIL or '
-                                     'WARN above): read the results below with care.',
-                             'Caution:')
+            failing = re.findall(r"<tr><td[^>]*>([^<]+)</td><td[^>]*><code>[^<]*</code></td>"
+                                 r"<td[^>]*><span[^>]*>(FAIL|WARN)</span>", table)
+            if failing:
+                checks_warning = ('Input check' + ('s' if len(failing) > 1 else '') + ' '
+                                  + _and(f'{name} ({flag})' for name, flag in failing)
+                                  + ' did not pass: read every result of this report '
+                                    'with care (<a href="#overview">section 2</a>).')
+                html += _box('warn', checks_warning, 'Caution:')
             html += _img(dfig, 'Pipeline diagnostics')
         except Exception as exc:
             html += _box('warn', f'The diagnostics could not be generated: '
@@ -3612,12 +4138,9 @@ def generate_html_report(results_dir, dataset_name, output_html,
     # ==== FOV batch effect: library size per FOV, drift along the acquisition
     #      order (decision block 1) and the FOV effect per normalization layer
     #      (decision block 2), then the model table.
-    batch_summary_file = find_batch_file("*batch_effect_summary*")
     intercepts_file = find_batch_file("*random_intercepts*")
     fov_summary_file = find_batch_file("*fov_summary*")
     tissue_ls_file = find_batch_file("*tissue_ls*")
-
-    batch_summary = pd.read_csv(batch_summary_file) if batch_summary_file else None
 
     # Benjamini-Hochberg correction of the LRT p-values across the fitted
     # layers only: a constant-sum or failed layer has no test and is not part
@@ -3659,6 +4182,13 @@ def generate_html_report(results_dir, dataset_name, output_html,
         section_status[SECTION_NAMES[0]] = 'not computed: ' + MISSING_INPUT['batch_effect']
     else:
         section_status[SECTION_NAMES[0]] = 'computed'
+        html += ('<h3>Model</h3>\n<p class="caption">The mixed-effects linear model '
+                 '(MELM) fitted to each layer, with a random intercept per FOV, and '
+                 'the model without it that the likelihood-ratio test and &Delta;BIC '
+                 'compare it with. The dataset configuration sets the fixed effect '
+                 '(fixed_effect_column, default tissue_annotations) and the column '
+                 'the FOVs are nested in (vc_column, default none); the response '
+                 'follows from the layer.</p>\n' + model_table_html(batch_summary))
 
     fig_fov = plot_fov_heatmap(fov_summary)
     fig_tissue = plot_tissue_barplot(tissue_ls)
@@ -3686,13 +4216,13 @@ def generate_html_report(results_dir, dataset_name, output_html,
                                     centers_row, centers_col,
                                     constant=grey_layers)
         if fig:
-            drift_html += ('<h4>Drift per layer and scan direction</h4>\n'
-                           + _box('warn', 'The acquisition order of the FOVs is not '
-                                          'recorded for this platform, so both scan '
-                                          'orders are tested, row by row and column '
-                                          'by column. The order with the stronger '
-                                          'drift (larger |r|) is the more likely one.',
-                                  'Caution:')
+            drift_html += ('<h4>Drift by scan direction, and FOV effect size per layer</h4>\n'
+                           + _box('note', 'The acquisition order of the FOVs is not '
+                                          'recorded for this platform. The text above '
+                                          'uses the FOVs ranked by their number; the '
+                                          'figure refits the drift for the FOVs ordered '
+                                          'row by row and column by column. None of '
+                                          'these orders is known to be the true one.')
                            + _img(fig, 'Drift per layer and scan direction'))
             if grey_layers:
                 drift_html += f'<p class="caption">{sd_sentence}</p>\n'
@@ -3700,24 +4230,25 @@ def generate_html_report(results_dir, dataset_name, output_html,
         # Native FOV platform (CosMx): drift and SD per layer
         fig = plot_drift_and_sd(intercepts, constant=grey_layers)
         if fig:
-            drift_html += ('<h4>Drift per layer</h4>\n'
-                           + _img(fig, 'Drift per layer'))
+            drift_html += ('<h4>Drift of raw counts, and FOV effect size per layer</h4>\n'
+                           + _img(fig, 'Drift of raw counts and FOV effect size per layer'))
             if grey_layers:
                 drift_html += f'<p class="caption">{sd_sentence}</p>\n'
     if drift_html:
-        html += '<h3>Drift along the acquisition order</h3>\n' + drift_html
+        html += '<h3 id="fov-drift">Drift along the FOV order</h3>\n' + drift_html
 
     residual_html = block_body(BLOCK_NAMES[1]) if fov_computed else ''
     if residual_html:
-        html += '<h3>FOV effect by normalization layer</h3>\n' + residual_html
+        html += '<h3 id="fov-layers">FOV effect by normalization layer</h3>\n' + residual_html
 
     if batch_summary is not None:
         summary_shown = summary_table_for_display(batch_summary).round(4)
         summary_css = summary_table_css(summary_shown)
         html += ('<details><summary>Model statistics per layer (table)</summary>\n'
+                 '<div class="scroll">'
                  + summary_shown.to_html(index=False,
                                          classes=['dataframe', SUMMARY_TABLE_CLASS],
-                                         border=0, na_rep='')
+                                         border=0, na_rep='') + '</div>'
                  + f'<p class="caption">Selected columns of '
                    f'{os.path.basename(batch_summary_file)}, which holds every '
                    f'column. lrt_qvalue: Benjamini-Hochberg q of the likelihood-ratio '
@@ -3788,9 +4319,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
 
     if hvg_combined is not None and not hvg_combined.empty:
         section_status[SECTION_NAMES[2]] = 'computed'
-        gain = block_body(BLOCK_NAMES[4])
-        if gain:
-            html += '<h3>Gain over random gene sets</h3>\n' + gain
+        html += '<h3>Gain over random gene sets</h3>\n' + block_body(BLOCK_NAMES[4])
         fig = plot_hvg_vs_random(hvg_combined)
         if fig:
             html += ('<h3>Clustering stability per layer</h3>\n'
@@ -3806,9 +4335,9 @@ def generate_html_report(results_dir, dataset_name, output_html,
         ] if c in hvg_combined.columns]
         if cols_to_show:
             html += ('<details><summary>Results per layer and fraction (table)</summary>\n'
-                     + hvg_combined[cols_to_show].round(4).to_html(
+                     '<div class="scroll">' + hvg_combined[cols_to_show].round(4).to_html(
                          index=False, classes='dataframe', border=0)
-                     + '</details>\n')
+                     + '</div></details>\n')
     elif not hvg_stage['skipped']:
         html += _not_computed_notice(MISSING_INPUT['hvg_benchmark'])
         section_status[SECTION_NAMES[2]] = 'not computed: ' + MISSING_INPUT['hvg_benchmark']
@@ -3819,47 +4348,102 @@ def generate_html_report(results_dir, dataset_name, output_html,
     html += ('<p class="lead">Which normalization suits which analysis: spatial '
              'coherence and marker AUROC from the HVG benchmark, and how evenly the '
              'selected genes cover the Hallmark pathways.</p>\n')
-    html += block_body(BLOCK_NAMES[3]) or _box(
-        'note', 'the decision summary could not be generated.', 'Not computed:')
+    html += block_body(BLOCK_NAMES[3])
     sections['goals'] = html
 
-    # ==== Cell-type annotation agreement (decision block 6) ====
+    # ==== Cell typing: maps and composition of the cell types of each layer,
+    #      then the agreement between layers (decision block 6) ====
+    positions = {}
+
+    def cell_positions():
+        if 'value' not in positions:
+            positions['value'] = load_cell_positions(results_dir, cell_overview)
+        return positions['value']
+
+    anno_stage = stages['annotation']
     ari_stage = stages['annotation_agreement']
     ari_file = None if ari_stage['skipped'] else _find_input(
         results_dir, 'annotation_agreement', '*pairwise_ari*', also_skip=('niche',))
-    html = _heading('annotation')
-    html += ('<p class="lead">How similar the cell types annotated after each '
-             'normalization are (adjusted Rand index, ARI: 1 for identical '
-             'annotations).</p>\n')
-    if ari_stage['skipped']:
-        html += _not_computed_notice(ari_stage['reason'])
-        section_status[SECTION_NAMES[3]] = 'not computed: ' + ari_stage['reason']
-        html += ''.join(_box('warn', w, 'Caution:')
-                        for w in blocks.get(BLOCK_NAMES[5], {}).get('warnings', []))
-    elif ari_file:
+    html = _heading('celltypes')
+    if anno_stage['skipped']:
+        html += _not_computed_notice(anno_stage['reason'])
+        section_status[SECTION_NAMES[3]] = 'not computed: ' + anno_stage['reason']
+    else:
+        frac, labels = read_annotations(annotation_dir, config.get('hvg_threshold'))
+        if labels:
+            section_status[SECTION_NAMES[3]] = 'computed'
+            ref_text = (f' with the reference {", ".join(reference["names"])}'
+                        if reference else '')
+            html += (f'<p class="lead">Cell types assigned by InSituType{ref_text} '
+                     f'after each normalization, on the HVGs of the fraction '
+                     f'{frac:.0%}.</p>\n')
+            fig = plot_label_maps(cell_positions(), labels,
+                                  f'Cell types per normalization layer (HVG fraction {frac:.0%})')
+            if fig is not None:
+                html += '<h3>Cell-type maps</h3>\n' + _img(fig, 'Cell-type maps')
+                n_drawn = len(cell_positions())
+                html += (f'<p class="caption">{n_drawn:,} cells drawn at random; '
+                         f'grey: cells without a label in that layer.</p>\n')
+            else:
+                html += _box('note', 'no cell positions with cell identifiers were '
+                                     'found (cell overview or norm/*_metadata.csv).',
+                             'Maps not drawn:')
+            fig = plot_label_composition(labels, 'Cell-type composition per layer')
+            if fig is not None:
+                html += '<h3>Composition</h3>\n' + _img(fig, 'Cell-type composition')
+        else:
+            html += _not_computed_notice(
+                f'no annotation/*_HVG_*_annotation.csv in {annotation_dir}')
+            section_status[SECTION_NAMES[3]] = ('not computed: no annotation files in '
+                                                + annotation_dir)
+    if ari_file:
         ari_df = pd.read_csv(ari_file, index_col=0)
-        html += '<h3>Distance of each method from the others</h3>\n'
+        html += '<h3 id="celltypes-agreement">Agreement between normalizations</h3>\n'
         html += block_body(BLOCK_NAMES[5])
         fig = plot_ari_heatmap(ari_df)
         if fig:
-            html += '<h3>Pairwise agreement</h3>\n' + _img(fig, 'Pairwise ARI')
+            html += '<h4>Pairwise agreement</h4>\n' + _img(fig, 'Pairwise ARI')
         html += ('<details><summary>Pairwise ARI matrix (table)</summary>\n'
-                 + ari_df.round(4).to_html(classes='dataframe', border=0)
-                 + '</details>\n')
-        section_status[SECTION_NAMES[3]] = 'computed'
-    else:
-        html += _not_computed_notice(MISSING_INPUT['annotation_agreement'])
-        section_status[SECTION_NAMES[3]] = 'not computed: ' + MISSING_INPUT['annotation_agreement']
-    sections['annotation'] = html
+                 '<div class="scroll">' + ari_df.round(4).to_html(classes='dataframe', border=0)
+                 + '</div></details>\n')
+    elif not anno_stage['skipped']:
+        html += ('<h3 id="celltypes-agreement">Agreement between normalizations</h3>\n'
+                 + _not_computed_notice(ari_stage['reason']
+                                        or MISSING_INPUT['annotation_agreement']))
+    html += ''.join(_box('warn', w, 'Caution:')
+                    for w in blocks.get(BLOCK_NAMES[5], {}).get('warnings', [])
+                    if not ari_file)
+    sections['celltypes'] = html
 
     # ==== Spatial niches (decision block 7) ====
     html = _heading('niches')
     html += ('<p class="lead">Spatial niches identified with BANKSY on each '
              'normalization layer, and how they compare between layers and with '
              'region annotations where these were supplied.</p>\n')
-    html += block_body(BLOCK_NAMES[6]) or _box(
-        'note', 'the decision summary could not be generated.', 'Not computed:')
+    html += block_body(BLOCK_NAMES[6])
+    niche_stage = stages['niche']
+    if niche_stage['computed'] and niche_stage['source']:
+        default = load_bands(bands_path or None)['spatial_niches']['default_setting']
+        setting = (float(default['lambda']), float(default['resolution']))
+        niche_labels = read_niche_labels(niche_stage['source'], setting)
+        if not niche_labels:
+            found = sorted(glob(os.path.join(niche_stage['source'], '*_niche_labels_*.csv')))
+            m = re.search(r'_lambda([0-9.]+)_res([0-9.]+)\.csv$', found[0]) if found else None
+            if m:
+                setting = (float(m.group(1)), float(m.group(2)))
+                niche_labels = read_niche_labels(niche_stage['source'], setting)
+        fig = plot_label_maps(cell_positions(), niche_labels,
+                              f'Niches per normalization layer (lambda {setting[0]:g}, '
+                              f'resolution {setting[1]:g})', shared_legend=False)
+        if fig is not None:
+            html += ('<h3>Niche maps</h3>\n' + _img(fig, 'Niche maps')
+                     + '<p class="caption">Each layer numbers its niches on its own, so '
+                       'the colours of one panel do not match those of another; grey: '
+                       'cells without a niche label.</p>\n')
     sections['niches'] = html
+
+    sections['summary'] = sections['summary'].replace(
+        '<!--input-checks-->', _box('warn', checks_warning, 'Caution:') if checks_warning else '')
 
     # ==== Abbreviations and terms ====
     sections['glossary'] = (
@@ -3879,13 +4463,13 @@ def generate_html_report(results_dir, dataset_name, output_html,
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BISTRO report: {dataset_name}</title>
+<title>BISTRO report: {_esc(dataset_name)}</title>
 <style>{REPORT_CSS}
 {summary_css}
 </style>
 </head>
 <body>
-<h1>BISTRO report: {dataset_name}</h1>
+<h1>BISTRO report: {_esc(dataset_name)}</h1>
 <p class="meta">Generated: {timestamp}</p>
 {toc}
 {body}
@@ -3914,6 +4498,7 @@ def generate_html_report(results_dir, dataset_name, output_html,
             'skip_pathway': config.get('skip_pathway'),
             'skip_batch_effect': config.get('skip_batch_effect'),
             'skip_niche': config.get('skip_niche'),
+            'skip_goal_metrics': config.get('skip_goal_metrics'),
             'fov_signals': config.get('fov_signals'),
             'hvg_threshold': config.get('hvg_threshold'),
             'normalizations': config.get('normalizations'),
@@ -3964,6 +4549,10 @@ def build_parser():
     p.add_argument("--skip_niche", default="",
                    help="'true' when the run skipped the spatial niche "
                         "identification (decision block 7); empty: inferred")
+    p.add_argument("--skip_goal_metrics", default="",
+                   help="'true' when the run did not compute spatial coherence and "
+                        "marker AUROC without the HVG benchmark (step goal_metrics); "
+                        "empty: inferred from the files")
     p.add_argument("--fov_signals", default="",
                    help="'true' when the run computed the per-FOV signal "
                         "diagnostic, 'false' when it did not (block 1 then "
@@ -3974,7 +4563,7 @@ def build_parser():
                         "fraction of the niche metrics)")
     p.add_argument("--normalizations", default="",
                    help="space-separated normalization layers the run computed "
-                        "(recorded in stages_computed.json and in the report header)")
+                        "(recorded in stages_computed.json)")
     p.add_argument("--hvg_fractions", default="",
                    help="space-separated HVG fractions of the HVG selection (recorded)")
     p.add_argument("--annotation_fractions", default="",
@@ -3990,6 +4579,7 @@ def main():
         'skip_pathway': parse_flag(args.skip_pathway),
         'skip_batch_effect': parse_flag(args.skip_batch_effect),
         'skip_niche': parse_flag(args.skip_niche),
+        'skip_goal_metrics': parse_flag(args.skip_goal_metrics),
         'fov_signals': parse_flag(args.fov_signals),
         'hvg_threshold': float(args.hvg_threshold) if args.hvg_threshold.strip() else None,
         'normalizations': parse_list(args.normalizations),
