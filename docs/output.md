@@ -39,6 +39,8 @@ named in the config:
     │                                    #   (coefficient of variation) use the genes with a positive mean and a positive
     │                                    #   variance under the combination
     ├── hvg_benchmark/                   # per layer and fraction: clustering stability, coherence, AUROC
+    ├── goal_metrics/                    # only with skip_hvg_bench = true and skip_goal_metrics = false:
+    │                                    #   spatial coherence and marker AUROC per layer at the HVG threshold
     ├── annotation_agreement/            # pairwise ARI between normalizations
     └── niche/                           # per layer and setting: niche labels, enrichment and count tables;
                                          #   per layer: summary, stability, seed replicates, FOV table, timing;
@@ -96,11 +98,18 @@ stabilization; normalization by analytical goal; HVG threshold; a caveat on
 annotation agreement; and the spatial niches, ranked per normalization by each
 niche diagnostic at one setting of the grid, without an action band. The
 figures and details of each block are in the section of its topic, after the
-dataset overview (spatial overview and pipeline diagnostics): FOV batch effect
-(blocks 1 and 2, with the mean library size per FOV and the drift along the
-acquisition order), variance stabilization (block 3), HVG selection (block 5),
-normalization by analysis goal (block 4), cell-type annotation agreement
-(block 6) and spatial niches (block 7). A block
+dataset overview (a table of the dataset, platform, numbers of cells and FOVs,
+tissue categories and the reference profile of the cell-type annotation, then
+the spatial overview and the pipeline diagnostics): FOV batch effect (blocks 1
+and 2, with the mixed-effects model fitted to each layer written as a formula,
+the mean library size per FOV and the drift along the FOV order), variance
+stabilization (block 3), HVG selection (block 5), normalization by analysis
+goal (block 4), cell typing (maps and composition of the cell types of each
+layer, then the agreement between layers, block 6) and spatial niches (block 7,
+with the niche maps of each layer at the default setting of the grid). The
+spatial coherence and marker AUROC of block 4 come from the HVG benchmark or,
+when the benchmark is skipped and `skip_goal_metrics = false`, from
+`evaluation/goal_metrics/`. A block
 whose inputs the run did not write (for example the HVG benchmark under
 `skip_hvg_bench = true`) is reported as not computed, with the reason, and
 that status agrees with `stages_computed.json`. Block 1 also lists the per-FOV
