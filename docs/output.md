@@ -84,14 +84,23 @@ every stage, report section and decision block.
 
 ## The decision summary
 
-The report opens with the decision summary, the output of the decision layer:
-the recommendation bands of Supplementary Table 1 of the manuscript applied to
-the diagnostics of this dataset, each positioned against the same quantity on
-the benchmark slides. It has seven blocks: FOV drift, with its band and
+The report opens with a table of contents and the decision summary, the
+output of the decision layer: the recommendation bands of Supplementary Table 1
+of the manuscript applied to the diagnostics of this dataset, each positioned
+against the same quantity on the benchmark slides. The summary starts with a
+table of the run settings and of the stages, computed or not, and gives one
+short finding per block, with its recommendation in a blue box and its
+cautions in a yellow box. It has seven blocks: FOV drift, with its band and
 recommended action; residual FOV effect by normalization; variance
 stabilization; normalization by analytical goal; HVG threshold; a caveat on
 annotation agreement; and the spatial niches, ranked per normalization by each
-niche diagnostic at one setting of the grid, without an action band. A block
+niche diagnostic at one setting of the grid, without an action band. The
+figures and details of each block are in the section of its topic, after the
+dataset overview (spatial overview and pipeline diagnostics): FOV batch effect
+(blocks 1 and 2, with the mean library size per FOV and the drift along the
+acquisition order), variance stabilization (block 3), HVG selection (block 5),
+normalization by analysis goal (block 4), cell-type annotation agreement
+(block 6) and spatial niches (block 7). A block
 whose inputs the run did not write (for example the HVG benchmark under
 `skip_hvg_bench = true`) is reported as not computed, with the reason, and
 that status agrees with `stages_computed.json`. Block 1 also lists the per-FOV

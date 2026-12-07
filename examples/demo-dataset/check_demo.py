@@ -138,7 +138,8 @@ def check_outputs_present(out_dir, rep, skip_batch_effect=False):
 
 def check_batch_effect_skipped(out_dir, rep):
     """A run with skip_batch_effect = true writes no batch-effect output, and
-    its report says so: the stage, section 1 and decision blocks 1 and 2 carry
+    its report says so: the stage, the FOV batch-effect section and decision
+    blocks 1 and 2 carry
     the reason 'skipped by configuration (skip_batch_effect = true)'."""
     name = "Batch-effect stage skipped as configured"
     reason = "skipped by configuration (skip_batch_effect = true)"
@@ -165,9 +166,9 @@ def check_batch_effect_skipped(out_dir, rep):
             and stage.get("reason") == reason):
         problems.append(f"stage batch_effect: {stage}")
     section = stages.get("report_sections", {}).get(
-        "1. FOV Batch Effect Evaluation", "")
+        "FOV batch effect", "")
     if section != f"not computed: {reason}":
-        problems.append(f"report section 1: {section!r}")
+        problems.append(f"report section FOV batch effect: {section!r}")
     blocks = stages.get("decision_summary", {})
     for block in ("1 FOV drift", "2 Residual FOV effect by normalization"):
         if blocks.get(block) != f"not computed: {reason}":
@@ -175,7 +176,7 @@ def check_batch_effect_skipped(out_dir, rep):
     rep.check(
         name,
         not problems,
-        "no file under evaluation/batch_effect; the stage, report section 1 and "
+        "no file under evaluation/batch_effect; the stage, the FOV batch-effect section and "
         "decision blocks 1 and 2 are recorded as skipped by configuration"
         if not problems else "; ".join(problems),
     )

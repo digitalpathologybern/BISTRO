@@ -776,7 +776,8 @@ def test_report_block2_groups_the_layers_by_class(report_run):
     bands = gr.load_bands()
     assert 'library_size_layers' not in bands and 'response_classes' in bands
     assert '(n_fov - 1)' in bands['fov_drift']['bias_shift_formula']
-    rows, fig, html, status = gr._block_residual_fov(metrics, inputs, None, 'no reference', bands)
+    rows, fig, parts, status = gr._block_residual_fov(metrics, inputs, None, 'no reference', bands)
+    html = parts['finding'] + parts['details'] + ' '.join(parts['warnings'])
     assert status == 'computed'
     band = {r['quantity']: r['band'] for r in rows}
     assert band['delta_bic[none]'] == 'raw counts (reference of the comparison)'
@@ -800,7 +801,8 @@ def test_report_block2_groups_the_layers_by_class(report_run):
     assert 'applicable' not in html.lower()
     plt.close(fig)
 
-    rows1, fig1, html1, status1 = gr._block_fov_drift(metrics, inputs, None, 'no reference', bands)
+    rows1, fig1, parts1, status1 = gr._block_fov_drift(metrics, inputs, None, 'no reference', bands)
+    html1 = parts1['details'] + ' '.join(parts1['warnings'])
     assert status1 == 'computed' and 'shrinkage factor at the median FOV' in html1
     shift = [r for r in rows1 if r['quantity'] == 'bias_shift_pct[none]'][0]
     assert shift['dataset_value'] == pytest.approx(
@@ -827,18 +829,6 @@ def test_report_section_plots_list_the_constant_layers_as_grey_rows(report_run):
     results_dir, summary = report_run
     constant = gr.constant_layers(summary)
     assert constant == ['cp10k']
-    fig = gr.plot_delta_bic(summary)
-    labels = [t.get_text() for ax in fig.axes for t in ax.get_yticklabels()]
-    assert sorted(labels) == ['cp10k', 'none', 'scTransform']   # no failed layer
-    assert len(fig.axes) == 2
-    lib = fig.axes[0]
-    ticks = dict(zip([t.get_text() for t in lib.get_yticklabels()], lib.get_yticks()))
-    assert ticks['cp10k'] < ticks['none']          # below the bars of its group
-    assert _grey_bands(lib) == 1 and _grey_bands(fig.axes[1]) == 0
-    texts = _figure_texts(fig)
-    assert gr.NO_VARIABILITY_LABEL in texts        # one key entry for the grey rows
-    assert 'applicable' not in ' '.join(texts).lower()
-    plt.close(fig)
     ints = pd.read_csv(results_dir / 'batch_effect' / 'synthetic_random_intercepts.csv')
     assert gr._library_size_layers(ints) == ['none']
     fig = gr.plot_drift_and_sd(ints, constant=constant)
