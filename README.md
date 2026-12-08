@@ -206,7 +206,9 @@ with the dataset ([2. Write the configuration](#2-write-the-configuration)).
 
 ```
 run_BISTRO.nf       the workflow
-nextflow.config     the profiles diagnose and full
+nextflow.config     the manifest (name, version, main script, Nextflow versions)
+                    and the profiles diagnose and full
+CHANGELOG.md        the changes of each release
 sample_configs/     configurations of the 22 runs of the manuscript
 examples/           new_dataset.config (template), tissue_regions_example.csv, the demo,
                     a launcher script
@@ -248,9 +250,13 @@ and the commands below need no administrator rights.
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/digitalpathologybern/BISTRO.git
+   git clone --branch v0.1.0 https://github.com/digitalpathologybern/BISTRO.git
    cd BISTRO
    ```
+   `--branch v0.1.0` checks out release 0.1.0 (git reports a detached HEAD,
+   as for any tag); without it the clone checks out the latest `main`, which
+   can hold changes made after the release. [CHANGELOG.md](CHANGELOG.md) lists
+   the changes of each release.
 2. **Python environment**, with the Java that Nextflow needs
    ```bash
    conda create -n bistro -c conda-forge python=3.11.8 setuptools=69.1.0 numpy=1.26.4 packaging=24.1 openjdk=17
@@ -442,10 +448,11 @@ reuse the checkpoints they keep in the output folder even with
 ### 4. Read the report
 
 Open `<output_folder_path>/BISTRO_report.html`. It opens with the decision
-summary: each diagnostic of the dataset positioned against the 21 benchmark
-slides and, where the manuscript gives one, a band and a recommended action
-(Supplementary Table 1 of the manuscript). `decision_summary.csv` holds the
-same rows.
+summary: the diagnostics of the dataset positioned against the benchmark
+slides that have a value for them (all 21 for most quantities) and, where the
+manuscript gives one, a band and a recommended action (Supplementary Table 1
+of the manuscript). `decision_summary.csv` holds its values, one row per
+quantity, with the benchmark median, range and percentile rank.
 
 ---
 

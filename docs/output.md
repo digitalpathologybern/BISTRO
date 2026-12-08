@@ -124,7 +124,8 @@ with `fovSignals.enabled = true`: drift r, adjusted p and the correlation of
 their FOV effect with that of library size), as descriptive evidence without a
 band, since the benchmark reference carries no distribution for them.
 
-`decision_summary.csv` holds the same rows, with the columns `block`,
+`decision_summary.csv` holds the values behind the blocks, one row per
+quantity, with the columns `block`,
 `quantity`, `dataset_value`, `benchmark_median`, `benchmark_min`,
 `benchmark_max`, `percentile_rank`, `band`, `evidence_class`,
 `recommendation` and `reference_version`.
